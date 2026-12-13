@@ -272,8 +272,9 @@ async function refreshWeather(){
     else {
       const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + C.LAT + '&longitude=' + C.LON +
         '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation' +
-        '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
-        '&timezone=Europe%2FLondon&forecast_days=3&wind_speed_unit=mph';
+        '&hourly=precipitation_probability,precipitation' +
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset' +
+        '&timezone=Europe%2FLondon&forecast_days=1&wind_speed_unit=mph';
       j = await (await fetchT(u, {}, 12000)).json();
     }
     renderWeather(j);
@@ -287,6 +288,28 @@ async function refreshWeather(){
     $('wxNote').textContent = wxOkAt ? 'Weather last updated ' + hhmm(new Date(wxOkAt)) : '';
   }
 }
+// Rain outlook for the REST of today only (from the current hour to midnight).
+// Open-Meteo's daily "max chance" covers the whole day, including hours that are
+// already over, which is why it could say 100% on a dry afternoon.
+function rainRestOfDay(hr){
+  if (!hr || !hr.time || !hr.precipitation_probability) return '';
+  const now = new Date(), today = hhmmDate(now);
+  let max = 0, from = null, mm = 0;
+  hr.time.forEach((t, i) => {
+    const d = new Date(t);
+    if (t.slice(0,10) !== today || d.getHours() < now.getHours()) return;   // past hours / other days
+    const p = hr.precipitation_probability[i] || 0, a = (hr.precipitation && hr.precipitation[i]) || 0;
+    if (p > max) max = p;
+    if (from === null && p >= 50) from = d;
+    mm += a;
+  });
+  if (max < 20) return 'Dry rest of today';
+  let s = 'Rain ' + max + '%';
+  if (from) s += (from.getHours() <= now.getHours() ? ' now' : ' from ' + pad(from.getHours()) + ':00');
+  if (mm >= 0.5) s += ' (' + (mm < 10 ? mm.toFixed(1) : Math.round(mm)) + ' mm)';
+  return s;
+}
+function hhmmDate(d){ return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()); }
 function renderWeather(j){
   const c = j.current || {}, dd = j.daily || {};
   const r = v => v == null ? '–' : Math.round(v);
@@ -294,7 +317,8 @@ function renderWeather(j){
   $('cond').textContent = wmo(c.weather_code);
   const today = [];
   if (dd.temperature_2m_max) today.push('High ' + r(dd.temperature_2m_max[0]) + '°', 'Low ' + r(dd.temperature_2m_min[0]) + '°');
-  if (dd.precipitation_probability_max && dd.precipitation_probability_max[0] != null) today.push('Rain ' + dd.precipitation_probability_max[0] + '%');
+  const rain = rainRestOfDay(j.hourly);
+  if (rain) today.push(rain);
   $('wxToday').textContent = today.join('  ·  ');
   const bits = [];
   if (c.apparent_temperature != null) bits.push('Feels ' + r(c.apparent_temperature) + '°');
@@ -462,7 +486,9 @@ function mockWeather(){
   const base = new Date(); base.setMinutes(0,0,0);
   const iso = x => x.getFullYear() + '-' + pad(x.getMonth()+1) + '-' + pad(x.getDate()) + 'T' + pad(x.getHours()) + ':00';
   const day = x => iso(x).slice(0,10);
+  const hrs = [...Array(24)].map((_,i) => { const x = new Date(base); x.setHours(i); return iso(x); });
   return { current:{temperature_2m:8.4, apparent_temperature:5.1, weather_code:61, wind_speed_10m:12},
+    hourly:{time:hrs, precipitation_probability:hrs.map((_,i)=> i < 12 ? 100 : i >= 17 ? 60 : 10), precipitation:hrs.map((_,i)=> i >= 17 ? 0.4 : 0)},
     daily:{time:[0,1,2].map(i=>day(new Date(Date.now()+i*864e5))), weather_code:[61,3,1], temperature_2m_max:[10,9,7], temperature_2m_min:[5,4,2],
       precipitation_probability_max:[70,30,10], sunrise:[iso(base).slice(0,10)+'T07:58'], sunset:[iso(base).slice(0,10)+'T15:51']} };
 }
