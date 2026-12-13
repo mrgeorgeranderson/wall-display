@@ -353,31 +353,48 @@ async function getBoard(filterCrs, rows){
   return {j, src:'Huxley2'};
 }
 
+// Last good board, kept (also on the phone) so a short outage of the free data
+// source doesn't blank the screen: we keep showing the timetable we had, dropping
+// trains that have left, and say the data is stale.
+const TRAIN_CACHE_KEY = 'wallDisplayTrainCache';
+const STALE_OK_MIN = 30;                                      // show cached trains for up to 30 min
+let lastGood = null;
+try { lastGood = JSON.parse(localStorage.getItem(TRAIN_CACHE_KEY) || 'null'); } catch(e) {}
+function saveGood(o){ lastGood = o; try { localStorage.setItem(TRAIN_CACHE_KEY, JSON.stringify(o)); } catch(e) {} }
+function depOf(s){ const etd = (s.etd||'').trim(); return /^\d{1,2}:\d{2}$/.test(etd) ? etd : s.std; }
+function upcoming(list){ return list.filter(s => { const m = minsUntil(depOf(s)); return m == null || m >= 0; }).slice(0, C.NUM_TRAINS); }
+
 async function refreshTrains(force){
   if (trainsBusy) return;
   if (!force && state === 'black') return;                 // don't poll while the screen is black
   trainsBusy = true; trainsLastTry = Date.now();
+  const rows = C.NUM_TRAINS + 4;                            // spare rows so the cache outlasts a few departures
   try {
     let j, src, list, fallback = false;
     if (C.MOCK) { j = mockTrains(); src = 'mock'; list = servicesOf(j); }
     else {
-      ({j, src} = await getBoard(C.TO_CRS, C.NUM_TRAINS));
+      ({j, src} = await getBoard(C.TO_CRS, rows));
       list = servicesOf(j);
       if (!list.length && C.SHOW_OTHER_LONDON_IF_NONE) {
         const all = await getBoard('', 20);
-        list = servicesOf(all.j).filter(s => (s.destination||[]).some(d => C.LONDON_CRS.indexOf(d.crs) >= 0)).slice(0, C.NUM_TRAINS);
+        list = servicesOf(all.j).filter(s => (s.destination||[]).some(d => C.LONDON_CRS.indexOf(d.crs) >= 0)).slice(0, rows);
         fallback = list.length > 0;
         if (!j.nrccMessages && all.j.nrccMessages) j.nrccMessages = all.j.nrccMessages;
       }
     }
-    renderTrains(list.slice(0, C.NUM_TRAINS), j, fallback);
+    renderTrains(list.slice(0, C.NUM_TRAINS), j, fallback, 0);
     trainsOkAt = Date.now(); status.trains = 'ok ' + hhmm(new Date()) + ' via ' + src;
+    if (!C.MOCK) saveGood({list: list, nrcc: j && j.nrccMessages || null, fallback: fallback, at: trainsOkAt});
   } catch(e) {
-    status.trains = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
-    if (Date.now() - trainsOkAt > 3*C.TRAIN_REFRESH_SEC*1000) {
+    status.trains = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e) + (lastGood ? ' (showing data from ' + hhmm(new Date(lastGood.at)) + ')' : '');
+    trainsLastTry = Date.now() - Math.max(0, C.TRAIN_REFRESH_SEC*1000 - 20000);   // retry sooner (≈20 s)
+    const age = lastGood ? (Date.now() - lastGood.at) / 60000 : Infinity;
+    const cached = lastGood && age < STALE_OK_MIN ? upcoming(lastGood.list) : [];
+    if (cached.length) renderTrains(cached, {nrccMessages: lastGood.nrcc}, lastGood.fallback, lastGood.at);
+    else {
       $('trainList').innerHTML = '<div class="nodata">Trains: no data</div>';
+      $('trainNote').textContent = 'Live train data unavailable · retrying' + (lastGood ? ' · last update ' + hhmm(new Date(lastGood.at)) : '');
     }
-    $('trainNote').textContent = trainsOkAt ? 'Last updated ' + hhmm(new Date(trainsOkAt)) + ' · retrying' : 'Retrying…';
   } finally { trainsBusy = false; }
 }
 
@@ -387,7 +404,7 @@ function minsUntil(t){
   if (diff < -360) diff += 1440;                            // after midnight
   return diff;
 }
-function renderTrains(list, j, fallback){
+function renderTrains(list, j, fallback, staleAt){
   $('trainHead').textContent = C.FROM_NAME + '  →  ' + (fallback ? 'London' : C.TO_NAME);
   const rows = list.map(s => {
     const std = s.std || '', etd = (s.etd || '').trim();
@@ -407,6 +424,7 @@ function renderTrains(list, j, fallback){
   if (!rows.length) rows.push('<div class="nodata">No trains to ' + esc(C.TO_NAME) + ' listed</div>');
   $('trainList').innerHTML = rows.join('');
   const notes = [];
+  if (staleAt) notes.push('Live data unavailable — times as of ' + hhmm(new Date(staleAt)) + ', retrying.');
   if (fallback) notes.push('No direct ' + C.TO_NAME + ' trains listed; showing other London trains.');
   const reasons = list.map(s => s.cancelReason || s.delayReason).filter(Boolean);
   if (reasons.length) notes.push(reasons[0]);
