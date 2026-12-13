@@ -87,7 +87,7 @@ window.CONFIG = {
     #date{font-size:min(6.5vw,3.3vh)}
     #temp{font-size:min(19vw,9.5vh)}
     #cond{font-size:min(8vw,4vh)}
-    #wxToday{font-size:min(6.5vw,3.3vh)}
+    #wxToday,#wxRain{font-size:min(6.5vw,3.3vh)}
     #wxmeta{font-size:min(5vw,2.5vh)}
     .head{font-size:min(4.6vw,2.3vh)}
     .l1{font-size:min(13vw,5.8vh)}
@@ -100,7 +100,7 @@ window.CONFIG = {
     #date{font-size:min(7vh,3.4vw)}
     #temp{font-size:min(19vh,9vw)}
     #cond{font-size:min(8vh,3.8vw)}
-    #wxToday{font-size:min(6.5vh,3.2vw)}
+    #wxToday,#wxRain{font-size:min(6.5vh,3.2vw)}
     #wxmeta{font-size:min(5vh,2.4vw)}
     .head{font-size:min(4.6vh,2.2vw)}
     .l1{font-size:min(11vh,6.4vw)}
@@ -148,6 +148,7 @@ window.CONFIG = {
     <section id="weather">
       <div class="row"><span id="temp">–</span><span id="cond">Weather: no data</span></div>
       <div id="wxToday">&nbsp;</div>
+      <div id="wxRain">&nbsp;</div>
       <div id="wxmeta">&nbsp;</div>
       <div id="wxNote"></div>
     </section>
@@ -283,7 +284,7 @@ async function refreshWeather(){
     status.weather = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
     if (Date.now() - wxOkAt > 60*60000) {           // stale > 1h → say so
       $('temp').textContent = '–'; $('cond').textContent = 'Weather: no data';
-      $('wxToday').textContent = ''; $('wxmeta').textContent = '';
+      $('wxToday').textContent = ''; $('wxRain').textContent = ''; $('wxmeta').textContent = '';
     }
     $('wxNote').textContent = wxOkAt ? 'Weather last updated ' + hhmm(new Date(wxOkAt)) : '';
   }
@@ -317,9 +318,8 @@ function renderWeather(j){
   $('cond').textContent = wmo(c.weather_code);
   const today = [];
   if (dd.temperature_2m_max) today.push('High ' + r(dd.temperature_2m_max[0]) + '°', 'Low ' + r(dd.temperature_2m_min[0]) + '°');
-  const rain = rainRestOfDay(j.hourly);
-  if (rain) today.push(rain);
   $('wxToday').textContent = today.join('  ·  ');
+  $('wxRain').textContent = rainRestOfDay(j.hourly);
   const bits = [];
   if (c.apparent_temperature != null) bits.push('Feels ' + r(c.apparent_temperature) + '°');
   if (c.wind_speed_10m != null) bits.push('Wind ' + r(c.wind_speed_10m) + ' mph');
