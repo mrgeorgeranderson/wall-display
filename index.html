@@ -28,7 +28,7 @@ window.CONFIG = {
   TO_CRS:    'CHX',              // London Charing Cross
   FROM_NAME: 'Catford Bridge',
   TO_NAME:   'Charing Cross',
-  NUM_TRAINS: 5,
+  NUM_TRAINS: 4,
   TRAIN_REFRESH_SEC: 45,         // 30–60 recommended
   SHOW_OTHER_LONDON_IF_NONE: true,  // if no direct CHX trains (e.g. engineering works), show other London trains
   LONDON_CRS: ['CHX','CST','VIC','LBG','WAE','CTK','BFR','ZFD','STP','LST'],
@@ -62,12 +62,12 @@ window.CONFIG = {
 
   /* ---- Burn-in protection / brightness ---- */
   SHIFT_PX: 8,                   // max drift of the whole layout, moved every minute
-  BRIGHTNESS: 0.85,              // 0–1 content brightness
-  NIGHT_BRIGHTNESS: 0.5,
+  BRIGHTNESS: 1,                 // 0–1 content brightness
+  NIGHT_BRIGHTNESS: 0.75,
   NIGHT_FROM: '21:00', NIGHT_TO: '06:30',
   COLOR_PRIMARY:   '#FF8C00',
-  COLOR_SECONDARY: '#B36200',
-  COLOR_TERTIARY:  '#6B3B00',
+  COLOR_SECONDARY: '#E07B00',
+  COLOR_TERTIARY:  '#A35A00',
 
   /* ---- Testing ---- */
   MOCK: false                    // true (or ?mock=1) = sample data, no network
@@ -75,11 +75,7 @@ window.CONFIG = {
 </script>
 
 <style>
-  :root{
-    --p:#FF8C00; --s:#B36200; --t:#6B3B00;
-    --dim:0.85;
-    --fx:0px; --fy:0px;
-  }
+  :root{ --p:#FF8C00; --s:#E07B00; --t:#A35A00; --dim:1; --fx:0px; --fy:0px; }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%;background:#000;color:var(--p);overflow:hidden}
   body{
@@ -90,60 +86,73 @@ window.CONFIG = {
   }
   #stage{
     position:absolute;inset:0;
-    padding:max(4vmin,env(safe-area-inset-top)) max(5vmin,env(safe-area-inset-right)) max(4vmin,env(safe-area-inset-bottom)) max(5vmin,env(safe-area-inset-left));
-    display:grid;gap:3vmin 6vmin;
+    padding:max(3vmin,env(safe-area-inset-top)) max(5vmin,env(safe-area-inset-right)) max(3vmin,env(safe-area-inset-bottom)) max(5vmin,env(safe-area-inset-left));
+    display:grid;gap:3vmin 5vmin;
     transform:translate(var(--fx),var(--fy));
     transition:transform 3s ease-in-out, opacity 1.2s ease;
     opacity:var(--dim);
   }
   body.black #stage{opacity:0;transition:opacity .8s ease}
-  /* Landscape: clock+weather left, trains right */
-  @media (orientation:landscape){
-    #stage{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-rows:auto 1fr}
-    #time{grid-column:1;grid-row:1}
-    #weather{grid-column:1;grid-row:2}
-    #trains{grid-column:2;grid-row:1 / span 2}
-    #clock{font-size:min(25vh,15vw)}
-    td{font-size:max(16px,5.6vmin);padding:1.4vmin 0}
-  }
-  /* Portrait: stacked */
+  #top{display:flex;flex-direction:column;justify-content:center;gap:3vmin;min-height:0}
+  #trains{display:flex;flex-direction:column;min-height:0}
+
+  /* Portrait: top half clock + weather, bottom half trains */
   @media (orientation:portrait){
-    #stage{grid-template-rows:auto auto 1fr;align-content:start;gap:6vmin}
-    #clock{font-size:min(25vw,13vh)}
-    .strip{font-size:max(13px,3.6vmin)}
-    td{font-size:max(18px,6.2vmin);padding:1.6vmin 0}
+    #stage{grid-template-rows:1fr 1fr}
+    #clock{font-size:min(31vw,15vh)}
+    #date{font-size:min(6.5vw,3.3vh)}
+    #temp{font-size:min(19vw,9.5vh)}
+    #cond{font-size:min(8vw,4vh)}
+    #wxToday{font-size:min(6.5vw,3.3vh)}
+    #wxmeta{font-size:min(5vw,2.5vh)}
+    .head{font-size:min(4.6vw,2.3vh)}
+    .l1{font-size:min(13vw,5.8vh)}
+    .l2{font-size:min(5.4vw,2.6vh)}
   }
+  /* Landscape: left half clock + weather, right half trains */
+  @media (orientation:landscape){
+    #stage{grid-template-columns:1fr 1fr}
+    #clock{font-size:min(30vh,15vw)}
+    #date{font-size:min(7vh,3.4vw)}
+    #temp{font-size:min(19vh,9vw)}
+    #cond{font-size:min(8vh,3.8vw)}
+    #wxToday{font-size:min(6.5vh,3.2vw)}
+    #wxmeta{font-size:min(5vh,2.4vw)}
+    .head{font-size:min(4.6vh,2.2vw)}
+    .l1{font-size:min(11vh,6.4vw)}
+    .l2{font-size:min(5vh,2.5vw)}
+  }
+
   #clock{font-weight:300;line-height:.9;letter-spacing:-.02em}
-  #date{font-size:max(15px,4.2vmin);color:var(--s);margin-top:1.5vmin}
-  .row{display:flex;align-items:baseline;gap:2.5vmin;flex-wrap:wrap}
-  #temp{font-size:max(34px,11vmin);font-weight:300;line-height:1}
-  #cond{font-size:max(17px,5vmin)}
-  #wxmeta{font-size:max(13px,3.2vmin);color:var(--s);margin-top:1vmin}
-  .strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3vmin;margin-top:2.4vmin;font-size:max(12px,3.1vmin);color:var(--s)}
-  #daily{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .strip div{display:flex;flex-direction:column;gap:.4vmin;min-width:0}
-  .strip b{font-weight:400;color:var(--p)}
-  .strip i{font-style:normal;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .head{font-size:max(13px,3.2vmin);color:var(--t);margin-bottom:1.5vmin;letter-spacing:.02em}
-  table{width:100%;border-collapse:collapse}
-  td{padding:1.15vmin 0;font-size:max(16px,4.6vmin);white-space:nowrap;vertical-align:baseline}
-  td.t{width:1%;padding-right:3vmin}
-  td.due{color:var(--s);width:1%;padding-right:3vmin;text-align:right}
-  td.pl{color:var(--s);width:1%;padding-right:3vmin}
-  td.pl small{color:var(--t);font-size:.6em;margin-right:.3em}
-  td.st{color:var(--s);overflow:hidden;text-overflow:ellipsis;max-width:0;width:100%}
-  .dest{display:block;font-size:.55em;color:var(--s);margin-top:.15em}
-  tr.late td.st, tr.cx td.st{color:var(--p)}
-  tr.cx td.t{text-decoration:line-through;color:var(--s)}
-  tr.cx td.due{visibility:hidden}
-  .nodata{color:var(--s);font-size:max(16px,4.6vmin);padding:1.2vmin 0}
-  #trainNote,#wxNote{font-size:max(12px,2.8vmin);color:var(--t);margin-top:1.5vmin;line-height:1.35;
-    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  #date{color:var(--s);margin-top:1vmin}
+  .row{display:flex;align-items:baseline;gap:.35em;flex-wrap:wrap}
+  #temp{font-weight:300;line-height:1}
+  #cond{line-height:1.1}
+  #wxToday{margin-top:1vmin}
+  #wxmeta{color:var(--s);margin-top:.6vmin}
+  #wxNote{font-size:max(12px,2.6vmin);color:var(--t)}
+
+  .head{color:var(--t);margin-bottom:.4em;letter-spacing:.02em}
+  #trainList{flex:1;display:flex;flex-direction:column;min-height:0}
+  .train{flex:1;display:flex;flex-direction:column;justify-content:center;min-height:0;border-top:1px solid #1a0e00}
+  .train:first-child{border-top:0}
+  .l1{display:flex;justify-content:space-between;align-items:baseline;line-height:1.05}
+  .l1 .t{font-weight:400}
+  .l1 .due{color:var(--p)}
+  .l2{display:flex;gap:.9em;color:var(--s);margin-top:.15em;white-space:nowrap;overflow:hidden}
+  .l2 .st{overflow:hidden;text-overflow:ellipsis}
+  .l2 .dest{color:var(--t)}
+  .train.late .st,.train.cx .st{color:var(--p);font-weight:500}
+  .train.cx .t{text-decoration:line-through;color:var(--s)}
+  .nodata{color:var(--s);font-size:min(7vw,4vh)}
+  #trainNote{font-size:max(12px,2.6vmin);color:var(--t);margin-top:.8vmin;line-height:1.3;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+
   /* debug overlay (triple-tap) */
   #dbg{position:fixed;left:2vmin;bottom:2vmin;font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--s);
     background:#000;border:1px solid var(--t);padding:8px 10px;display:none;max-width:92vw;white-space:pre-wrap;z-index:9}
   body.debug #dbg{display:block}
-  #bar{height:6px;background:var(--t);margin-top:6px;position:relative}
+  #bar{height:6px;background:#3a2000;margin-top:6px;position:relative}
   #bar span{position:absolute;left:0;top:0;bottom:0;background:var(--p);width:0}
   #bar em{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--s)}
   #hidden{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px;top:-10px}
@@ -151,20 +160,21 @@ window.CONFIG = {
 </head>
 <body>
 <div id="stage">
-  <section id="time">
-    <div id="clock">--:--</div>
-    <div id="date">&nbsp;</div>
-  </section>
-  <section id="weather">
-    <div class="row"><span id="temp">–</span><span id="cond">Weather: no data</span></div>
-    <div id="wxmeta">&nbsp;</div>
-    <div class="strip" id="hourly"></div>
-    <div class="strip" id="daily"></div>
-    <div id="wxNote"></div>
-  </section>
+  <div id="top">
+    <section id="time">
+      <div id="clock">--:--</div>
+      <div id="date">&nbsp;</div>
+    </section>
+    <section id="weather">
+      <div class="row"><span id="temp">–</span><span id="cond">Weather: no data</span></div>
+      <div id="wxToday">&nbsp;</div>
+      <div id="wxmeta">&nbsp;</div>
+      <div id="wxNote"></div>
+    </section>
+  </div>
   <section id="trains">
     <div class="head" id="trainHead">&nbsp;</div>
-    <table><tbody id="trainBody"><tr><td class="nodata">Loading trains…</td></tr></tbody></table>
+    <div id="trainList"><div class="nodata">Loading trains…</div></div>
     <div id="trainNote"></div>
   </section>
 </div>
@@ -286,7 +296,6 @@ async function refreshWeather(){
     else {
       const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + C.LAT + '&longitude=' + C.LON +
         '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation' +
-        '&hourly=temperature_2m,precipitation_probability,weather_code' +
         '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
         '&timezone=Europe%2FLondon&forecast_days=3&wind_speed_unit=mph';
       j = await (await fetchT(u, {}, 12000)).json();
@@ -297,47 +306,28 @@ async function refreshWeather(){
     status.weather = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
     if (Date.now() - wxOkAt > 60*60000) {           // stale > 1h → say so
       $('temp').textContent = '–'; $('cond').textContent = 'Weather: no data';
-      $('wxmeta').textContent = ''; $('hourly').innerHTML = ''; $('daily').innerHTML = '';
+      $('wxToday').textContent = ''; $('wxmeta').textContent = '';
     }
     $('wxNote').textContent = wxOkAt ? 'Weather last updated ' + hhmm(new Date(wxOkAt)) : '';
   }
 }
 function renderWeather(j){
-  const c = j.current || {};
-  $('temp').textContent = (c.temperature_2m != null ? Math.round(c.temperature_2m) : '–') + '°';
+  const c = j.current || {}, dd = j.daily || {};
+  const r = v => v == null ? '–' : Math.round(v);
+  $('temp').textContent = r(c.temperature_2m) + '°';
   $('cond').textContent = wmo(c.weather_code);
+  const today = [];
+  if (dd.temperature_2m_max) today.push('High ' + r(dd.temperature_2m_max[0]) + '°', 'Low ' + r(dd.temperature_2m_min[0]) + '°');
+  if (dd.precipitation_probability_max && dd.precipitation_probability_max[0] != null) today.push('Rain ' + dd.precipitation_probability_max[0] + '%');
+  $('wxToday').textContent = today.join('  ·  ');
   const bits = [];
-  if (c.apparent_temperature != null) bits.push('Feels ' + Math.round(c.apparent_temperature) + '°');
-  if (c.wind_speed_10m != null) bits.push('Wind ' + Math.round(c.wind_speed_10m) + ' mph');
-  const dd = j.daily || {};
+  if (c.apparent_temperature != null) bits.push('Feels ' + r(c.apparent_temperature) + '°');
+  if (c.wind_speed_10m != null) bits.push('Wind ' + r(c.wind_speed_10m) + ' mph');
   if (dd.sunset && dd.sunset[0]) {
     const now = new Date(), sr = new Date(dd.sunrise[0]), ss = new Date(dd.sunset[0]);
     if (now < sr) bits.push('Sunrise ' + hhmm(sr)); else if (now < ss) bits.push('Sunset ' + hhmm(ss));
   }
-  bits.push(C.PLACE);
   $('wxmeta').textContent = bits.join('  ·  ');
-  // next hours: 4 slots, every 2h starting next hour
-  const h = j.hourly || {}, out = [];
-  if (h.time) {
-    const nowH = new Date(); nowH.setMinutes(0,0,0);
-    let i0 = h.time.findIndex(t => new Date(t) > nowH);
-    if (i0 < 0) i0 = 0;
-    for (let k = 0; k < 4; k++) {
-      const i = i0 + k*2; if (i >= h.time.length) break;
-      const p = h.precipitation_probability ? h.precipitation_probability[i] : null;
-      out.push('<div><span>' + esc(h.time[i].slice(11,16)) + '</span><b>' + Math.round(h.temperature_2m[i]) + '°</b><i>' +
-        esc(wmo(h.weather_code[i])) + (p != null && p >= 20 ? ' ' + p + '%' : '') + '</i></div>');
-    }
-  }
-  $('hourly').innerHTML = out.join('');
-  const dOut = [];
-  if (dd.time) for (let i = 0; i < Math.min(3, dd.time.length); i++) {
-    const name = i === 0 ? 'Today' : new Date(dd.time[i] + 'T12:00').toLocaleDateString('en-GB',{weekday:'short'});
-    const p = dd.precipitation_probability_max ? dd.precipitation_probability_max[i] : null;
-    dOut.push('<div><span>' + esc(name) + '</span><b>' + Math.round(dd.temperature_2m_max[i]) + '° / ' + Math.round(dd.temperature_2m_min[i]) + '°</b><i>' +
-      esc(wmo(dd.weather_code[i])) + (p != null && p >= 20 ? ' ' + p + '%' : '') + '</i></div>');
-  }
-  $('daily').innerHTML = dOut.join('');
   $('wxNote').textContent = '';
 }
 
@@ -385,7 +375,7 @@ async function refreshTrains(force){
   } catch(e) {
     status.trains = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
     if (Date.now() - trainsOkAt > 3*C.TRAIN_REFRESH_SEC*1000) {
-      $('trainBody').innerHTML = '<tr><td class="nodata">Trains: no data</td></tr>';
+      $('trainList').innerHTML = '<div class="nodata">Trains: no data</div>';
     }
     $('trainNote').textContent = trainsOkAt ? 'Last updated ' + hhmm(new Date(trainsOkAt)) + ' · retrying' : 'Retrying…';
   } finally { trainsBusy = false; }
@@ -404,21 +394,20 @@ function renderTrains(list, j, fallback){
     const cx = s.isCancelled || /cancel/i.test(etd);
     let st = 'On time', cls = '', dep = std;
     if (cx) { st = 'Cancelled'; cls = 'cx'; }
-    else if (/^\d{1,2}:\d{2}$/.test(etd) && etd !== std) { st = 'Exp ' + etd; cls = 'late'; dep = etd; }
+    else if (/^\d{1,2}:\d{2}$/.test(etd) && etd !== std) { st = 'Expected ' + etd; cls = 'late'; dep = etd; }
     else if (/delay/i.test(etd)) { st = 'Delayed'; cls = 'late'; }
     else if (etd && !/on time/i.test(etd)) st = etd;
-    const reason = s.cancelReason || s.delayReason;
     const mins = minsUntil(dep);
-    const due = mins == null ? '' : mins <= 0 ? 'Due' : mins + ' min';
+    const due = cx ? '' : mins == null ? '' : mins <= 0 ? 'Due' : mins + ' min';
     const destName = (s.destination||[]).map(d => String(d.locationName || d.crs || '').replace(/^London /,'')).join(' & ');
-    const destLine = fallback ? '<span class="dest">to ' + esc(destName) + '</span>' : '';
-    return '<tr class="' + cls + '"><td class="t">' + esc(std) + destLine + '</td><td class="due">' + esc(due) +
-      '</td><td class="pl"><small>Plat</small>' + esc(s.platform || '–') + '</td><td class="st" title="' + esc(reason||'') + '">' + esc(st) + '</td></tr>';
+    return '<div class="train ' + cls + '"><div class="l1"><span class="t">' + esc(std) + '</span><span class="due">' + esc(due) + '</span></div>' +
+      '<div class="l2"><span class="pl">Plat ' + esc(s.platform || '–') + '</span><span class="st">' + esc(st) + '</span>' +
+      (fallback ? '<span class="dest">to ' + esc(destName) + '</span>' : '') + '</div></div>';
   });
-  if (!rows.length) rows.push('<tr><td class="nodata">No trains to ' + esc(C.TO_NAME) + ' listed</td></tr>');
-  $('trainBody').innerHTML = rows.join('');
+  if (!rows.length) rows.push('<div class="nodata">No trains to ' + esc(C.TO_NAME) + ' listed</div>');
+  $('trainList').innerHTML = rows.join('');
   const notes = [];
-  if (fallback) notes.push('No direct ' + C.TO_NAME + ' trains listed right now; showing other London trains.');
+  if (fallback) notes.push('No direct ' + C.TO_NAME + ' trains listed; showing other London trains.');
   const reasons = list.map(s => s.cancelReason || s.delayReason).filter(Boolean);
   if (reasons.length) notes.push(reasons[0]);
   const msg = (j && j.nrccMessages || []).map(textOf).map(stripHtml).filter(Boolean)[0];
