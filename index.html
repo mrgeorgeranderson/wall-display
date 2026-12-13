@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<title>Wall Display</title>
+
+<script>
+/* ==========================================================================
+   CONFIG  —  edit this block. Everything else can stay as it is.
+   --------------------------------------------------------------------------
+   Secrets (RDG key, IP Webcam password) should NOT be typed here if this
+   file is on GitHub Pages (it's public). Instead open the page once on the
+   phone with them in the address after a #, e.g.
+     https://you.github.io/wall-display/#RDG_API_KEY=abc123&IPWEBCAM_PASS=xyz
+   They're saved on the phone only, and removed from the address bar.
+   Any setting below can be overridden the same way (#MOTION_SENSITIVITY=7).
+   Use #RESET=1 to clear saved overrides.
+   ========================================================================== */
+window.CONFIG = {
+  /* ---- Trains ---- */
+  FROM_CRS:  'CFB',              // Catford Bridge  (note: CTF is Catford, Thameslink)
+  TO_CRS:    'CHX',              // London Charing Cross
+  FROM_NAME: 'Catford Bridge',
+  TO_NAME:   'Charing Cross',
+  NUM_TRAINS: 5,
+  TRAIN_REFRESH_SEC: 45,         // 30–60 recommended
+  SHOW_OTHER_LONDON_IF_NONE: true,  // if no direct CHX trains (e.g. engineering works), show other London trains
+  LONDON_CRS: ['CHX','CST','VIC','LBG','WAE','CTK','BFR','ZFD','STP','LST'],
+
+  /* Optional free Rail Data Marketplace "Live Departure Board" key (see README).
+     Leave '' to use the public Huxley2 server, which needs no key.
+     If set and it fails, the page falls back to Huxley2 automatically. */
+  RDG_API_KEY: '',
+  RDG_URL:    'https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120/GetDepartureBoard/',
+  HUXLEY_URL: 'https://huxley2.azurewebsites.net',
+
+  /* ---- Weather (Open-Meteo, no key) ---- */
+  LAT: 51.4447, LON: -0.0248, PLACE: 'Catford',
+  WEATHER_REFRESH_MIN: 15,
+
+  /* ---- Active hours: content shows. 'HH:MM' 24h, may cross midnight ---- */
+  ACTIVE_HOURS: [['06:30','09:00'], ['17:00','23:00']],
+  MOTION_WAKE_MIN: 2,            // outside active hours: stay on this long after last motion
+
+  /* ---- Motion detection ----
+     'camera'   front camera inside this page (frame differencing; video never leaves the phone)
+     'ipwebcam' read motion from the IP Webcam app on this phone (use when IP Webcam owns the
+                front camera for remote viewing, so the two don't fight over it)
+     'off'      no motion wake; tap the screen to wake */
+  MOTION_SOURCE: 'camera',
+  MOTION_SENSITIVITY: 5,         // 1 = least sensitive … 10 = most sensitive (camera mode)
+  MOTION_FPS: 4,
+  IPWEBCAM_URL:  'http://127.0.0.1:8080',
+  IPWEBCAM_USER: '',
+  IPWEBCAM_PASS: '',
+
+  /* ---- Burn-in protection / brightness ---- */
+  SHIFT_PX: 8,                   // max drift of the whole layout, moved every minute
+  BRIGHTNESS: 0.85,              // 0–1 content brightness
+  NIGHT_BRIGHTNESS: 0.5,
+  NIGHT_FROM: '21:00', NIGHT_TO: '06:30',
+  COLOR_PRIMARY:   '#FF8C00',
+  COLOR_SECONDARY: '#B36200',
+  COLOR_TERTIARY:  '#6B3B00',
+
+  /* ---- Testing ---- */
+  MOCK: false                    // true (or ?mock=1) = sample data, no network
+};
+</script>
+
+<style>
+  :root{
+    --p:#FF8C00; --s:#B36200; --t:#6B3B00;
+    --dim:0.85;
+    --fx:0px; --fy:0px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#000;color:var(--p);overflow:hidden}
+  body{
+    font-family:"Google Sans","Product Sans",Roboto,"Helvetica Neue",Arial,sans-serif;
+    font-variant-numeric:tabular-nums;
+    -webkit-user-select:none;user-select:none;cursor:none;
+    -webkit-tap-highlight-color:transparent;overscroll-behavior:none;
+  }
+  #stage{
+    position:absolute;inset:0;
+    padding:max(4vmin,env(safe-area-inset-top)) max(5vmin,env(safe-area-inset-right)) max(4vmin,env(safe-area-inset-bottom)) max(5vmin,env(safe-area-inset-left));
+    display:grid;gap:3vmin 6vmin;
+    transform:translate(var(--fx),var(--fy));
+    transition:transform 3s ease-in-out, opacity 1.2s ease;
+    opacity:var(--dim);
+  }
+  body.black #stage{opacity:0;transition:opacity .8s ease}
+  /* Landscape: clock+weather left, trains right */
+  @media (orientation:landscape){
+    #stage{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);grid-template-rows:auto 1fr}
+    #time{grid-column:1;grid-row:1}
+    #weather{grid-column:1;grid-row:2}
+    #trains{grid-column:2;grid-row:1 / span 2}
+    #clock{font-size:min(25vh,15vw)}
+    td{font-size:max(16px,5.6vmin);padding:1.4vmin 0}
+  }
+  /* Portrait: stacked */
+  @media (orientation:portrait){
+    #stage{grid-template-rows:auto auto 1fr;align-content:start;gap:6vmin}
+    #clock{font-size:min(25vw,13vh)}
+    .strip{font-size:max(13px,3.6vmin)}
+    td{font-size:max(18px,6.2vmin);padding:1.6vmin 0}
+  }
+  #clock{font-weight:300;line-height:.9;letter-spacing:-.02em}
+  #date{font-size:max(15px,4.2vmin);color:var(--s);margin-top:1.5vmin}
+  .row{display:flex;align-items:baseline;gap:2.5vmin;flex-wrap:wrap}
+  #temp{font-size:max(34px,11vmin);font-weight:300;line-height:1}
+  #cond{font-size:max(17px,5vmin)}
+  #wxmeta{font-size:max(13px,3.2vmin);color:var(--s);margin-top:1vmin}
+  .strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3vmin;margin-top:2.4vmin;font-size:max(12px,3.1vmin);color:var(--s)}
+  #daily{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .strip div{display:flex;flex-direction:column;gap:.4vmin;min-width:0}
+  .strip b{font-weight:400;color:var(--p)}
+  .strip i{font-style:normal;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .head{font-size:max(13px,3.2vmin);color:var(--t);margin-bottom:1.5vmin;letter-spacing:.02em}
+  table{width:100%;border-collapse:collapse}
+  td{padding:1.15vmin 0;font-size:max(16px,4.6vmin);white-space:nowrap;vertical-align:baseline}
+  td.t{width:1%;padding-right:3vmin}
+  td.due{color:var(--s);width:1%;padding-right:3vmin;text-align:right}
+  td.pl{color:var(--s);width:1%;padding-right:3vmin}
+  td.pl small{color:var(--t);font-size:.6em;margin-right:.3em}
+  td.st{color:var(--s);overflow:hidden;text-overflow:ellipsis;max-width:0;width:100%}
+  .dest{display:block;font-size:.55em;color:var(--s);margin-top:.15em}
+  tr.late td.st, tr.cx td.st{color:var(--p)}
+  tr.cx td.t{text-decoration:line-through;color:var(--s)}
+  tr.cx td.due{visibility:hidden}
+  .nodata{color:var(--s);font-size:max(16px,4.6vmin);padding:1.2vmin 0}
+  #trainNote,#wxNote{font-size:max(12px,2.8vmin);color:var(--t);margin-top:1.5vmin;line-height:1.35;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  /* debug overlay (triple-tap) */
+  #dbg{position:fixed;left:2vmin;bottom:2vmin;font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--s);
+    background:#000;border:1px solid var(--t);padding:8px 10px;display:none;max-width:92vw;white-space:pre-wrap;z-index:9}
+  body.debug #dbg{display:block}
+  #bar{height:6px;background:var(--t);margin-top:6px;position:relative}
+  #bar span{position:absolute;left:0;top:0;bottom:0;background:var(--p);width:0}
+  #bar em{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--s)}
+  #hidden{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px;top:-10px}
+</style>
+</head>
+<body>
+<div id="stage">
+  <section id="time">
+    <div id="clock">--:--</div>
+    <div id="date">&nbsp;</div>
+  </section>
+  <section id="weather">
+    <div class="row"><span id="temp">–</span><span id="cond">Weather: no data</span></div>
+    <div id="wxmeta">&nbsp;</div>
+    <div class="strip" id="hourly"></div>
+    <div class="strip" id="daily"></div>
+    <div id="wxNote"></div>
+  </section>
+  <section id="trains">
+    <div class="head" id="trainHead">&nbsp;</div>
+    <table><tbody id="trainBody"><tr><td class="nodata">Loading trains…</td></tr></tbody></table>
+    <div id="trainNote"></div>
+  </section>
+</div>
+<div id="dbg"><div id="dbgText"></div><div id="bar"><span></span><em></em></div></div>
+<video id="hidden" muted playsinline autoplay></video>
+
+<script>
+(function(){
+'use strict';
+
+/* ---------- config overrides (URL ?query, #hash -> saved on device) ---------- */
+const C = window.CONFIG;
+const LS_KEY = 'wallDisplayOverrides';
+function lsGet(){ try{ return JSON.parse(localStorage.getItem(LS_KEY)||'{}')||{}; }catch(e){ return {}; } }
+function lsSet(o){ try{ localStorage.setItem(LS_KEY, JSON.stringify(o)); }catch(e){} }
+function coerce(key, v){
+  const cur = C[key];
+  if (typeof cur === 'number') { const n = parseFloat(v); return isNaN(n) ? cur : n; }
+  if (typeof cur === 'boolean') return v === '1' || v === 'true';
+  if (Array.isArray(cur)) { try { return JSON.parse(v); } catch(e) { return cur; } }
+  return v;
+}
+(function applyOverrides(){
+  let saved = lsGet();
+  const h = location.hash.replace(/^#/, '');
+  if (h) {
+    const p = new URLSearchParams(h);
+    if (p.get('RESET') === '1') saved = {};
+    p.forEach((v,k)=>{ if (k !== 'RESET' && k in C) saved[k] = v; });
+    lsSet(saved);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch(e){}
+  }
+  Object.keys(saved).forEach(k=>{ if (k in C) C[k] = coerce(k, saved[k]); });
+  const q = new URLSearchParams(location.search);
+  q.forEach((v,k)=>{ const K = k.toUpperCase(); if (K in C) C[K] = coerce(K, v); });
+})();
+const Q = new URLSearchParams(location.search);
+const FORCE = Q.get('force');           // 'on' | 'black' for testing
+if (Q.get('debug') === '1') document.body.classList.add('debug');
+
+document.documentElement.style.setProperty('--p', C.COLOR_PRIMARY);
+document.documentElement.style.setProperty('--s', C.COLOR_SECONDARY);
+document.documentElement.style.setProperty('--t', C.COLOR_TERTIARY);
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pad = n => String(n).padStart(2,'0');
+const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const toMin = s => { const m = /^(\d{1,2}):(\d{2})/.exec(s||''); return m ? (+m[1])*60 + (+m[2]) : null; };
+const nowMin = d => d.getHours()*60 + d.getMinutes();
+function inRange(m, a, b){ const A = toMin(a), B = toMin(b); if (A==null||B==null) return false; return A <= B ? (m >= A && m < B) : (m >= A || m < B); }
+const status = { trains:'not yet', weather:'not yet', motion:'starting', wake:'none', err:'' };
+async function fetchT(url, opts, ms){
+  const ac = new AbortController(); const t = setTimeout(()=>ac.abort(), ms||10000);
+  try { const r = await fetch(url, Object.assign({cache:'no-store', signal:ac.signal}, opts||{})); if (!r.ok) throw new Error('HTTP '+r.status); return r; }
+  finally { clearTimeout(t); }
+}
+window.addEventListener('error', e => { status.err = (e.message||'error') + ''; });
+window.addEventListener('unhandledrejection', e => { status.err = 'promise: ' + ((e.reason && e.reason.message) || e.reason); });
+
+/* ---------- display state (schedule + motion) ---------- */
+let motionUntil = 0, state = '', ignoreMotionUntil = 0;
+function isActiveNow(d){ const m = nowMin(d); return C.ACTIVE_HOURS.some(r => inRange(m, r[0], r[1])); }
+function onMotion(src){
+  motionUntil = Date.now() + C.MOTION_WAKE_MIN*60000;
+  lastMotion = new Date(); lastMotionSrc = src || 'motion';
+  if (state === 'black') tickState();
+}
+let lastMotion = null, lastMotionSrc = '';
+function tickState(){
+  const d = new Date();
+  let s = isActiveNow(d) ? 'schedule' : (Date.now() < motionUntil ? 'motion' : 'black');
+  if (FORCE === 'on') s = 'schedule'; else if (FORCE === 'black') s = 'black';
+  const night = inRange(nowMin(d), C.NIGHT_FROM, C.NIGHT_TO);
+  document.documentElement.style.setProperty('--dim', night ? C.NIGHT_BRIGHTNESS : C.BRIGHTNESS);
+  if (s !== state) {
+    const wasBlack = state === 'black';
+    state = s;
+    document.body.classList.toggle('black', s === 'black');
+    ignoreMotionUntil = Date.now() + 2000;      // screen light change must not count as motion
+    if (wasBlack && s !== 'black') { refreshTrains(true); if (Date.now() - wxOkAt > C.WEATHER_REFRESH_MIN*60000) refreshWeather(); }
+  }
+}
+setInterval(tickState, 1000);
+
+/* ---------- clock ---------- */
+function tickClock(){
+  const d = new Date();
+  $('clock').textContent = hhmm(d);
+  $('date').textContent = d.toLocaleDateString('en-GB', {weekday:'long', day:'numeric', month:'long'});
+}
+setInterval(tickClock, 1000);
+
+/* ---------- burn-in: pixel shift every minute ---------- */
+const SHIFT_SEQ = [[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1],[.5,-.5],[-.5,.5],[.5,.5],[-.5,-.5]];
+let shiftI = Math.floor(Math.random()*SHIFT_SEQ.length);
+function shift(){
+  shiftI = (shiftI + 1) % SHIFT_SEQ.length;
+  const j = () => (Math.random()-.5) * 2;   // small jitter so it never repeats exactly
+  const [x,y] = SHIFT_SEQ[shiftI];
+  document.documentElement.style.setProperty('--fx', (x*C.SHIFT_PX + j()).toFixed(1) + 'px');
+  document.documentElement.style.setProperty('--fy', (y*C.SHIFT_PX + j()).toFixed(1) + 'px');
+}
+setInterval(shift, 60000);
+
+/* ---------- weather (Open-Meteo) ---------- */
+const WMO = {0:'Clear',1:'Mostly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Freezing fog',
+  51:'Light drizzle',53:'Drizzle',55:'Heavy drizzle',56:'Freezing drizzle',57:'Freezing drizzle',
+  61:'Light rain',63:'Rain',65:'Heavy rain',66:'Freezing rain',67:'Freezing rain',
+  71:'Light snow',73:'Snow',75:'Heavy snow',77:'Snow grains',80:'Light showers',81:'Showers',82:'Heavy showers',
+  85:'Snow showers',86:'Heavy snow showers',95:'Thunderstorm',96:'Thunder & hail',99:'Thunder & hail'};
+const wmo = c => WMO[c] || '—';
+let wxOkAt = 0;
+async function refreshWeather(){
+  try {
+    let j;
+    if (C.MOCK) j = mockWeather();
+    else {
+      const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + C.LAT + '&longitude=' + C.LON +
+        '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation' +
+        '&hourly=temperature_2m,precipitation_probability,weather_code' +
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
+        '&timezone=Europe%2FLondon&forecast_days=3&wind_speed_unit=mph';
+      j = await (await fetchT(u, {}, 12000)).json();
+    }
+    renderWeather(j);
+    wxOkAt = Date.now(); status.weather = 'ok ' + hhmm(new Date());
+  } catch(e) {
+    status.weather = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
+    if (Date.now() - wxOkAt > 60*60000) {           // stale > 1h → say so
+      $('temp').textContent = '–'; $('cond').textContent = 'Weather: no data';
+      $('wxmeta').textContent = ''; $('hourly').innerHTML = ''; $('daily').innerHTML = '';
+    }
+    $('wxNote').textContent = wxOkAt ? 'Weather last updated ' + hhmm(new Date(wxOkAt)) : '';
+  }
+}
+function renderWeather(j){
+  const c = j.current || {};
+  $('temp').textContent = (c.temperature_2m != null ? Math.round(c.temperature_2m) : '–') + '°';
+  $('cond').textContent = wmo(c.weather_code);
+  const bits = [];
+  if (c.apparent_temperature != null) bits.push('Feels ' + Math.round(c.apparent_temperature) + '°');
+  if (c.wind_speed_10m != null) bits.push('Wind ' + Math.round(c.wind_speed_10m) + ' mph');
+  const dd = j.daily || {};
+  if (dd.sunset && dd.sunset[0]) {
+    const now = new Date(), sr = new Date(dd.sunrise[0]), ss = new Date(dd.sunset[0]);
+    if (now < sr) bits.push('Sunrise ' + hhmm(sr)); else if (now < ss) bits.push('Sunset ' + hhmm(ss));
+  }
+  bits.push(C.PLACE);
+  $('wxmeta').textContent = bits.join('  ·  ');
+  // next hours: 4 slots, every 2h starting next hour
+  const h = j.hourly || {}, out = [];
+  if (h.time) {
+    const nowH = new Date(); nowH.setMinutes(0,0,0);
+    let i0 = h.time.findIndex(t => new Date(t) > nowH);
+    if (i0 < 0) i0 = 0;
+    for (let k = 0; k < 4; k++) {
+      const i = i0 + k*2; if (i >= h.time.length) break;
+      const p = h.precipitation_probability ? h.precipitation_probability[i] : null;
+      out.push('<div><span>' + esc(h.time[i].slice(11,16)) + '</span><b>' + Math.round(h.temperature_2m[i]) + '°</b><i>' +
+        esc(wmo(h.weather_code[i])) + (p != null && p >= 20 ? ' ' + p + '%' : '') + '</i></div>');
+    }
+  }
+  $('hourly').innerHTML = out.join('');
+  const dOut = [];
+  if (dd.time) for (let i = 0; i < Math.min(3, dd.time.length); i++) {
+    const name = i === 0 ? 'Today' : new Date(dd.time[i] + 'T12:00').toLocaleDateString('en-GB',{weekday:'short'});
+    const p = dd.precipitation_probability_max ? dd.precipitation_probability_max[i] : null;
+    dOut.push('<div><span>' + esc(name) + '</span><b>' + Math.round(dd.temperature_2m_max[i]) + '° / ' + Math.round(dd.temperature_2m_min[i]) + '°</b><i>' +
+      esc(wmo(dd.weather_code[i])) + (p != null && p >= 20 ? ' ' + p + '%' : '') + '</i></div>');
+  }
+  $('daily').innerHTML = dOut.join('');
+  $('wxNote').textContent = '';
+}
+
+/* ---------- trains (RDG key → Huxley2 fallback) ---------- */
+let trainsOkAt = 0, trainsBusy = false, trainsLastTry = 0;
+const servicesOf = j => (j && (j.trainServices || j.TrainServices)) || [];
+const textOf = m => typeof m === 'string' ? m : (m && (m.value || m.Value || m.message || '')) || '';
+function stripHtml(s){ const d = document.createElement('div'); d.innerHTML = s; return (d.textContent||'').replace(/\s+/g,' ').trim(); }
+
+async function getBoard(filterCrs, rows){
+  // 1) Rail Data Marketplace, if a key is set
+  if (C.RDG_API_KEY) {
+    try {
+      let u = C.RDG_URL + encodeURIComponent(C.FROM_CRS) + '?numRows=' + rows;
+      if (filterCrs) u += '&filterCrs=' + encodeURIComponent(filterCrs) + '&filterType=to';
+      const j = await (await fetchT(u, {headers:{'x-apikey':C.RDG_API_KEY}}, 10000)).json();
+      return {j, src:'RDG'};
+    } catch(e) { status.rdg = 'RDG failed (' + (e.message||e) + '), using Huxley2'; }
+  }
+  // 2) Huxley2 (public instance needs no token)
+  let u = C.HUXLEY_URL + '/departures/' + encodeURIComponent(C.FROM_CRS) + (filterCrs ? '/to/' + encodeURIComponent(filterCrs) : '') + '/' + rows;
+  const j = await (await fetchT(u, {}, 10000)).json();
+  return {j, src:'Huxley2'};
+}
+
+async function refreshTrains(force){
+  if (trainsBusy) return;
+  if (!force && state === 'black') return;                 // don't poll while the screen is black
+  trainsBusy = true; trainsLastTry = Date.now();
+  try {
+    let j, src, list, fallback = false;
+    if (C.MOCK) { j = mockTrains(); src = 'mock'; list = servicesOf(j); }
+    else {
+      ({j, src} = await getBoard(C.TO_CRS, C.NUM_TRAINS));
+      list = servicesOf(j);
+      if (!list.length && C.SHOW_OTHER_LONDON_IF_NONE) {
+        const all = await getBoard('', 20);
+        list = servicesOf(all.j).filter(s => (s.destination||[]).some(d => C.LONDON_CRS.indexOf(d.crs) >= 0)).slice(0, C.NUM_TRAINS);
+        fallback = list.length > 0;
+        if (!j.nrccMessages && all.j.nrccMessages) j.nrccMessages = all.j.nrccMessages;
+      }
+    }
+    renderTrains(list.slice(0, C.NUM_TRAINS), j, fallback);
+    trainsOkAt = Date.now(); status.trains = 'ok ' + hhmm(new Date()) + ' via ' + src;
+  } catch(e) {
+    status.trains = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
+    if (Date.now() - trainsOkAt > 3*C.TRAIN_REFRESH_SEC*1000) {
+      $('trainBody').innerHTML = '<tr><td class="nodata">Trains: no data</td></tr>';
+    }
+    $('trainNote').textContent = trainsOkAt ? 'Last updated ' + hhmm(new Date(trainsOkAt)) + ' · retrying' : 'Retrying…';
+  } finally { trainsBusy = false; }
+}
+
+function minsUntil(t){
+  const m = toMin(t); if (m == null) return null;
+  let diff = m - nowMin(new Date());
+  if (diff < -360) diff += 1440;                            // after midnight
+  return diff;
+}
+function renderTrains(list, j, fallback){
+  $('trainHead').textContent = C.FROM_NAME + '  →  ' + (fallback ? 'London' : C.TO_NAME);
+  const rows = list.map(s => {
+    const std = s.std || '', etd = (s.etd || '').trim();
+    const cx = s.isCancelled || /cancel/i.test(etd);
+    let st = 'On time', cls = '', dep = std;
+    if (cx) { st = 'Cancelled'; cls = 'cx'; }
+    else if (/^\d{1,2}:\d{2}$/.test(etd) && etd !== std) { st = 'Exp ' + etd; cls = 'late'; dep = etd; }
+    else if (/delay/i.test(etd)) { st = 'Delayed'; cls = 'late'; }
+    else if (etd && !/on time/i.test(etd)) st = etd;
+    const reason = s.cancelReason || s.delayReason;
+    const mins = minsUntil(dep);
+    const due = mins == null ? '' : mins <= 0 ? 'Due' : mins + ' min';
+    const destName = (s.destination||[]).map(d => String(d.locationName || d.crs || '').replace(/^London /,'')).join(' & ');
+    const destLine = fallback ? '<span class="dest">to ' + esc(destName) + '</span>' : '';
+    return '<tr class="' + cls + '"><td class="t">' + esc(std) + destLine + '</td><td class="due">' + esc(due) +
+      '</td><td class="pl"><small>Plat</small>' + esc(s.platform || '–') + '</td><td class="st" title="' + esc(reason||'') + '">' + esc(st) + '</td></tr>';
+  });
+  if (!rows.length) rows.push('<tr><td class="nodata">No trains to ' + esc(C.TO_NAME) + ' listed</td></tr>');
+  $('trainBody').innerHTML = rows.join('');
+  const notes = [];
+  if (fallback) notes.push('No direct ' + C.TO_NAME + ' trains listed right now; showing other London trains.');
+  const reasons = list.map(s => s.cancelReason || s.delayReason).filter(Boolean);
+  if (reasons.length) notes.push(reasons[0]);
+  const msg = (j && j.nrccMessages || []).map(textOf).map(stripHtml).filter(Boolean)[0];
+  if (msg) notes.push(msg);
+  $('trainNote').textContent = notes.join('  ');
+}
+
+/* ---------- motion: front camera frame differencing ---------- */
+// One camera session at a time. The camera is released whenever the page is hidden
+// (so another tab/app can use it) and re-opened when it's visible again. If opening
+// hangs (e.g. another Chrome tab still holds the camera) it gives up after 12 s and retries.
+let motionLevel = 0, motionThresh = 0, cameraFailed = false;
+let cam = { stream:null, timer:null, gen:0, starting:false };
+function stopCameraMotion(why){
+  cam.gen++;
+  if (cam.timer) { clearInterval(cam.timer); cam.timer = null; }
+  if (cam.stream) { cam.stream.getTracks().forEach(t => { try { t.stop(); } catch(e){} }); cam.stream = null; }
+  const v = $('hidden'); try { v.srcObject = null; } catch(e){}
+  cam.starting = false;
+  if (why) status.motion = why;
+}
+async function startCameraMotion(){
+  if (cam.stream || cam.starting) return;
+  if (document.visibilityState !== 'visible') { status.motion = 'camera paused (page hidden)'; return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status.motion = 'camera API unavailable (needs https or localhost)'; return; }
+  const gen = ++cam.gen; cam.starting = true;
+  status.motion = 'camera starting…';
+  const watchdog = setTimeout(() => {
+    if (gen !== cam.gen || cam.stream) return;
+    stopCameraMotion('camera did not start in 12 s — another tab or app may be using it; retrying');
+    cameraFailed = true; setTimeout(startCameraMotion, 8000);
+  }, 12000);
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:'user', width:{ideal:160}, height:{ideal:120}, frameRate:{ideal:10, max:15}}});
+  } catch(e) {
+    clearTimeout(watchdog);
+    if (gen !== cam.gen) return;
+    cam.starting = false; cameraFailed = true;
+    status.motion = 'camera denied/unavailable: ' + (e.name||e.message||e) + ' (tap to retry; retrying in 30 s)';
+    setTimeout(startCameraMotion, 30000);
+    return;
+  }
+  clearTimeout(watchdog);
+  if (gen !== cam.gen) { stream.getTracks().forEach(t => t.stop()); return; }   // superseded (page hidden meanwhile)
+  cam.stream = stream; cam.starting = false; cameraFailed = false;
+  const v = $('hidden'); v.srcObject = stream;
+  try { await v.play(); } catch(e) {}
+  const W = 64, H = 48, N = W*H;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d', {willReadFrequently:true});
+  let prev = null, prevMean = 0, hits = 0;
+  status.motion = 'camera on';
+  stream.getVideoTracks()[0].addEventListener('ended', () => {
+    if (gen !== cam.gen) return;
+    stopCameraMotion('camera stopped (another app took it?) – retrying');
+    setTimeout(startCameraMotion, 5000);
+  });
+  cam.timer = setInterval(() => {
+    if (v.readyState < 2) return;
+    const s = Math.min(10, Math.max(1, C.MOTION_SENSITIVITY));
+    const pixDelta = 40 - s*2.5;          // 37.5 … 15 grey levels
+    const area = 0.05 / s;                // 5% … 0.5% of the image must change
+    motionThresh = area;
+    ctx.drawImage(v, 0, 0, W, H);
+    const d = ctx.getImageData(0, 0, W, H).data;
+    const g = new Float32Array(N); let sum = 0;
+    for (let i = 0, k = 0; i < N; i++, k += 4) { const y = d[k]*0.299 + d[k+1]*0.587 + d[k+2]*0.114; g[i] = y; sum += y; }
+    const mean = sum / N;
+    if (prev) {
+      const off = mean - prevMean;        // cancel global brightness change (auto-exposure, screen glow)
+      let changed = 0;
+      for (let i = 0; i < N; i++) if (Math.abs(g[i] - prev[i] - off) > pixDelta) changed++;
+      motionLevel = changed / N;
+      if (Date.now() > ignoreMotionUntil && motionLevel > area) { if (++hits >= 2) { onMotion('camera'); hits = 0; } }
+      else hits = 0;
+    }
+    prev = g; prevMean = mean;
+  }, Math.round(1000 / Math.max(1, C.MOTION_FPS)));
+}
+document.addEventListener('visibilitychange', () => {
+  if (C.MOCK || C.MOTION_SOURCE !== 'camera') return;
+  if (document.visibilityState === 'visible') startCameraMotion();
+  else stopCameraMotion('camera paused (page hidden)');
+});
+window.addEventListener('pagehide', () => stopCameraMotion());
+
+/* ---------- motion: IP Webcam app (it owns the camera) ---------- */
+let ipwLastTs = 0;
+function startIpwMotion(){
+  status.motion = 'ipwebcam: connecting';
+  const poll = async () => {
+    try {
+      const headers = {};
+      if (C.IPWEBCAM_USER) headers.Authorization = 'Basic ' + btoa(C.IPWEBCAM_USER + ':' + C.IPWEBCAM_PASS);
+      const r = await fetchT(C.IPWEBCAM_URL + '/sensors.json?sense=motion_active', {headers}, 3000);
+      const j = await r.json();
+      const data = (j.motion_active && j.motion_active.data) || [];
+      let maxTs = ipwLastTs, moved = false;
+      data.forEach(e => { const ts = +e[0], val = +(e[1] && e[1][0]); if (ts > ipwLastTs && val >= 1) moved = true; if (ts > maxTs) maxTs = ts; });
+      const first = ipwLastTs === 0; ipwLastTs = maxTs;
+      motionLevel = moved ? 1 : 0; motionThresh = 0.5;
+      if (moved && !first && Date.now() > ignoreMotionUntil) onMotion('ipwebcam');
+      status.motion = 'ipwebcam ok (' + data.length + ' readings)';
+    } catch(e) { status.motion = 'ipwebcam unreachable: ' + (e.message||e) + ' — is IP Webcam running with motion detection + sensors on?'; }
+    setTimeout(poll, 1000);
+  };
+  poll();
+}
+
+/* ---------- screen wake lock ---------- */
+let wakeLock = null;
+async function requestWake(){
+  if (!('wakeLock' in navigator)) { status.wake = 'not supported'; return; }
+  if (wakeLock || document.visibilityState !== 'visible') return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    status.wake = 'held';
+    wakeLock.addEventListener('release', () => { wakeLock = null; status.wake = 'released'; });
+  } catch(e) { status.wake = 'failed: ' + (e.name||e.message); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { requestWake(); refreshTrains(true); } });
+setInterval(requestWake, 30000);
+
+/* ---------- touch: tap = wake + fullscreen; triple-tap = debug ---------- */
+let taps = [];
+document.addEventListener('pointerdown', () => {
+  onMotion('tap'); requestWake();
+  if (!document.fullscreenElement && document.documentElement.requestFullscreen && !matchMedia('(display-mode: fullscreen)').matches) {
+    document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(()=>{});
+  }
+  if (C.MOTION_SOURCE === 'camera' && cameraFailed) startCameraMotion();
+  const t = Date.now(); taps = taps.filter(x => t - x < 700); taps.push(t);
+  if (taps.length >= 3) { document.body.classList.toggle('debug'); taps = []; }
+});
+
+/* ---------- debug overlay ---------- */
+setInterval(() => {
+  if (!document.body.classList.contains('debug')) return;
+  const ah = C.ACTIVE_HOURS.map(r => r.join('–')).join(', ');
+  $('dbgText').textContent =
+    'state: ' + state + (FORCE ? ' (forced)' : '') + '   active hours: ' + ah + '\n' +
+    'motion: ' + C.MOTION_SOURCE + ' · ' + status.motion + '\n' +
+    'level ' + (motionLevel*100).toFixed(2) + '%  threshold ' + (motionThresh*100).toFixed(2) + '%  sens ' + C.MOTION_SENSITIVITY +
+    (lastMotion ? '   last: ' + hhmm(lastMotion) + ' (' + lastMotionSrc + ')' : '') + '\n' +
+    (motionUntil > Date.now() ? 'motion wake ends in ' + Math.round((motionUntil - Date.now())/1000) + 's\n' : '') +
+    'trains: ' + status.trains + (status.rdg ? '\n' + status.rdg : '') + '\n' +
+    'weather: ' + status.weather + '\n' +
+    'wake lock: ' + status.wake + '   ' + innerWidth + '×' + innerHeight + (status.err ? '\nerror: ' + status.err : '');
+  const max = Math.max(motionThresh*3, 0.01);
+  document.querySelector('#bar span').style.width = Math.min(100, motionLevel/max*100) + '%';
+  document.querySelector('#bar em').style.left = Math.min(100, motionThresh/max*100) + '%';
+}, 250);
+
+/* ---------- mock data (for testing / previews) ---------- */
+function mockTrains(){
+  const d = new Date(), t = m => { const x = new Date(d.getTime() + m*60000); return hhmm(x); };
+  return { nrccMessages: null, trainServices: [
+    {std:t(4),  etd:'On time', platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}]},
+    {std:t(12), etd:t(15),     platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}], delayReason:'This train has been delayed by a signalling problem.'},
+    {std:t(19), etd:'On time', platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}]},
+    {std:t(27), etd:'Cancelled', isCancelled:true, platform:null, destination:[{locationName:'London Charing Cross',crs:'CHX'}]},
+    {std:t(34), etd:'On time', platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}]} ]};
+}
+function mockWeather(){
+  const base = new Date(); base.setMinutes(0,0,0);
+  const iso = x => x.getFullYear() + '-' + pad(x.getMonth()+1) + '-' + pad(x.getDate()) + 'T' + pad(x.getHours()) + ':00';
+  const hours = [...Array(24)].map((_,i) => iso(new Date(base.getTime() + i*3600000)));
+  const day = x => iso(x).slice(0,10);
+  return { current:{temperature_2m:8.4, apparent_temperature:5.1, weather_code:61, wind_speed_10m:12},
+    hourly:{time:hours, temperature_2m:hours.map((_,i)=>8+Math.sin(i/4)*2), precipitation_probability:hours.map((_,i)=>(i*13)%80), weather_code:hours.map((_,i)=>[3,61,2,80][i%4])},
+    daily:{time:[0,1,2].map(i=>day(new Date(Date.now()+i*864e5))), weather_code:[61,3,1], temperature_2m_max:[10,9,7], temperature_2m_min:[5,4,2],
+      precipitation_probability_max:[70,30,10], sunrise:[iso(base).slice(0,10)+'T07:58'], sunset:[iso(base).slice(0,10)+'T15:51']} };
+}
+
+/* ---------- start ---------- */
+if (Q.get('mock') === '1') C.MOCK = true;
+tickClock(); shift(); tickState();
+refreshWeather(); setInterval(refreshWeather, C.WEATHER_REFRESH_MIN*60000);
+refreshTrains(true);
+setInterval(() => { if (Date.now() - trainsLastTry >= C.TRAIN_REFRESH_SEC*1000 - 500) refreshTrains(false); }, 5000);
+requestWake();
+if (!C.MOCK) {
+  if (C.MOTION_SOURCE === 'camera') startCameraMotion();
+  else if (C.MOTION_SOURCE === 'ipwebcam') startIpwMotion();
+}
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+})();
+</script>
+</body>
+</html>
