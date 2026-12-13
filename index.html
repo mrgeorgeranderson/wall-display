@@ -14,13 +14,9 @@
 /* ==========================================================================
    CONFIG  —  edit this block. Everything else can stay as it is.
    --------------------------------------------------------------------------
-   Secrets (RDG key, IP Webcam password) should NOT be typed here if this
-   file is on GitHub Pages (it's public). Instead open the page once on the
-   phone with them in the address after a #, e.g.
-     https://you.github.io/wall-display/#RDG_API_KEY=abc123&IPWEBCAM_PASS=xyz
-   They're saved on the phone only, and removed from the address bar.
-   Any setting below can be overridden the same way (#MOTION_SENSITIVITY=7).
-   Use #RESET=1 to clear saved overrides.
+   Any setting can also be changed on the phone only, without editing this file:
+   open the page once with it after a #, e.g.  …/wall-display/#TAP_WAKE_MIN=5
+   It's saved on the phone and removed from the address bar. #RESET=1 clears.
    ========================================================================== */
 window.CONFIG = {
   /* ---- Trains ---- */
@@ -33,11 +29,11 @@ window.CONFIG = {
   SHOW_OTHER_LONDON_IF_NONE: true,  // if no direct CHX trains (e.g. engineering works), show other London trains
   LONDON_CRS: ['CHX','CST','VIC','LBG','WAE','CTK','BFR','ZFD','STP','LST'],
 
-  /* Optional free Rail Data Marketplace "Live Departure Board" key (see README).
-     Leave '' to use the public Huxley2 server, which needs no key.
-     If set and it fails, the page falls back to Huxley2 automatically. */
-  RDG_API_KEY: '',
-  RDG_URL:    'https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120/GetDepartureBoard/',
+  /* Train data sources, tried in order:
+     1. TRAINS_PROXY_URL: your own free Google Apps Script proxy, which uses your free
+        National Rail (Rail Data Marketplace) key. Set this once you've set it up (README).
+     2. HUXLEY_URL: the free public Huxley2 server. No key, but it often goes down. */
+  TRAINS_PROXY_URL: '',
   HUXLEY_URL: 'https://huxley2.azurewebsites.net',
 
   /* ---- Weather (Open-Meteo, no key) ---- */
@@ -46,19 +42,7 @@ window.CONFIG = {
 
   /* ---- Active hours: content shows. 'HH:MM' 24h, may cross midnight ---- */
   ACTIVE_HOURS: [['06:30','09:00'], ['17:00','23:00']],
-  MOTION_WAKE_MIN: 2,            // outside active hours: stay on this long after last motion
-
-  /* ---- Motion detection ----
-     'camera'   front camera inside this page (frame differencing; video never leaves the phone)
-     'ipwebcam' read motion from the IP Webcam app on this phone (use when IP Webcam owns the
-                front camera for remote viewing, so the two don't fight over it)
-     'off'      no motion wake; tap the screen to wake */
-  MOTION_SOURCE: 'off',          // camera disabled to save battery; set to 'camera' to turn motion wake back on
-  MOTION_SENSITIVITY: 5,         // 1 = least sensitive … 10 = most sensitive (camera mode)
-  MOTION_FPS: 4,
-  IPWEBCAM_URL:  'http://127.0.0.1:8080',
-  IPWEBCAM_USER: '',
-  IPWEBCAM_PASS: '',
+  TAP_WAKE_MIN: 2,               // outside active hours: tap the screen to show it for this long
 
   /* ---- Burn-in protection / brightness ---- */
   SHIFT_PX: 8,                   // max drift of the whole layout, moved every minute
@@ -152,10 +136,6 @@ window.CONFIG = {
   #dbg{position:fixed;left:2vmin;bottom:2vmin;font:12px/1.4 ui-monospace,Menlo,monospace;color:var(--s);
     background:#000;border:1px solid var(--t);padding:8px 10px;display:none;max-width:92vw;white-space:pre-wrap;z-index:9}
   body.debug #dbg{display:block}
-  #bar{height:6px;background:#3a2000;margin-top:6px;position:relative}
-  #bar span{position:absolute;left:0;top:0;bottom:0;background:var(--p);width:0}
-  #bar em{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--s)}
-  #hidden{position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px;top:-10px}
 </style>
 </head>
 <body>
@@ -178,8 +158,7 @@ window.CONFIG = {
     <div id="trainNote"></div>
   </section>
 </div>
-<div id="dbg"><div id="dbgText"></div><div id="bar"><span></span><em></em></div></div>
-<video id="hidden" muted playsinline autoplay></video>
+<div id="dbg"><div id="dbgText"></div></div>
 
 <script>
 (function(){
@@ -227,7 +206,7 @@ const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
 const toMin = s => { const m = /^(\d{1,2}):(\d{2})/.exec(s||''); return m ? (+m[1])*60 + (+m[2]) : null; };
 const nowMin = d => d.getHours()*60 + d.getMinutes();
 function inRange(m, a, b){ const A = toMin(a), B = toMin(b); if (A==null||B==null) return false; return A <= B ? (m >= A && m < B) : (m >= A || m < B); }
-const status = { trains:'not yet', weather:'not yet', motion:'starting', wake:'none', err:'' };
+const status = { trains:'not yet', weather:'not yet', wake:'none', err:'' };
 async function fetchT(url, opts, ms){
   const ac = new AbortController(); const t = setTimeout(()=>ac.abort(), ms||10000);
   try { const r = await fetch(url, Object.assign({cache:'no-store', signal:ac.signal}, opts||{})); if (!r.ok) throw new Error('HTTP '+r.status); return r; }
@@ -236,18 +215,16 @@ async function fetchT(url, opts, ms){
 window.addEventListener('error', e => { status.err = (e.message||'error') + ''; });
 window.addEventListener('unhandledrejection', e => { status.err = 'promise: ' + ((e.reason && e.reason.message) || e.reason); });
 
-/* ---------- display state (schedule + motion) ---------- */
-let motionUntil = 0, state = '', ignoreMotionUntil = 0;
+/* ---------- display state (schedule + tap) ---------- */
+let tapUntil = 0, state = '';
 function isActiveNow(d){ const m = nowMin(d); return C.ACTIVE_HOURS.some(r => inRange(m, r[0], r[1])); }
-function onMotion(src){
-  motionUntil = Date.now() + C.MOTION_WAKE_MIN*60000;
-  lastMotion = new Date(); lastMotionSrc = src || 'motion';
+function onTap(){
+  tapUntil = Date.now() + C.TAP_WAKE_MIN*60000;
   if (state === 'black') tickState();
 }
-let lastMotion = null, lastMotionSrc = '';
 function tickState(){
   const d = new Date();
-  let s = isActiveNow(d) ? 'schedule' : (Date.now() < motionUntil ? 'motion' : 'black');
+  let s = isActiveNow(d) ? 'schedule' : (Date.now() < tapUntil ? 'tap' : 'black');
   if (FORCE === 'on') s = 'schedule'; else if (FORCE === 'black') s = 'black';
   const night = inRange(nowMin(d), C.NIGHT_FROM, C.NIGHT_TO);
   document.documentElement.style.setProperty('--dim', night ? C.NIGHT_BRIGHTNESS : C.BRIGHTNESS);
@@ -255,7 +232,6 @@ function tickState(){
     const wasBlack = state === 'black';
     state = s;
     document.body.classList.toggle('black', s === 'black');
-    ignoreMotionUntil = Date.now() + 2000;      // screen light change must not count as motion
     if (wasBlack && s !== 'black') { refreshTrains(true); if (Date.now() - wxOkAt > C.WEATHER_REFRESH_MIN*60000) refreshWeather(); }
   }
 }
@@ -331,24 +307,26 @@ function renderWeather(j){
   $('wxNote').textContent = '';
 }
 
-/* ---------- trains (RDG key → Huxley2 fallback) ---------- */
+/* ---------- trains (your proxy → Huxley2 fallback) ---------- */
 let trainsOkAt = 0, trainsBusy = false, trainsLastTry = 0;
 const servicesOf = j => (j && (j.trainServices || j.TrainServices)) || [];
 const textOf = m => typeof m === 'string' ? m : (m && (m.value || m.Value || m.message || '')) || '';
 function stripHtml(s){ const d = document.createElement('div'); d.innerHTML = s; return (d.textContent||'').replace(/\s+/g,' ').trim(); }
 
 async function getBoard(filterCrs, rows){
-  // 1) Rail Data Marketplace, if a key is set
-  if (C.RDG_API_KEY) {
+  // 1) your Google Apps Script proxy (holds your National Rail key)
+  if (C.TRAINS_PROXY_URL) {
     try {
-      let u = C.RDG_URL + encodeURIComponent(C.FROM_CRS) + '?numRows=' + rows;
-      if (filterCrs) u += '&filterCrs=' + encodeURIComponent(filterCrs) + '&filterType=to';
-      const j = await (await fetchT(u, {headers:{'x-apikey':C.RDG_API_KEY}}, 10000)).json();
-      return {j, src:'RDG'};
-    } catch(e) { status.rdg = 'RDG failed (' + (e.message||e) + '), using Huxley2'; }
+      const u = C.TRAINS_PROXY_URL + (C.TRAINS_PROXY_URL.indexOf('?') < 0 ? '?' : '&') +
+        'crs=' + encodeURIComponent(C.FROM_CRS) + '&rows=' + rows + (filterCrs ? '&filterCrs=' + encodeURIComponent(filterCrs) : '');
+      const j = await (await fetchT(u, {}, 15000)).json();
+      if (j.error) throw new Error(j.error);
+      status.proxy = '';
+      return {j, src:'proxy (National Rail)'};
+    } catch(e) { status.proxy = 'proxy failed (' + (e.message||e) + '), trying Huxley2'; }
   }
-  // 2) Huxley2 (public instance needs no token)
-  let u = C.HUXLEY_URL + '/departures/' + encodeURIComponent(C.FROM_CRS) + (filterCrs ? '/to/' + encodeURIComponent(filterCrs) : '') + '/' + rows;
+  // 2) public Huxley2 (no key, unreliable)
+  const u = C.HUXLEY_URL + '/departures/' + encodeURIComponent(C.FROM_CRS) + (filterCrs ? '/to/' + encodeURIComponent(filterCrs) : '') + '/' + rows;
   const j = await (await fetchT(u, {}, 10000)).json();
   return {j, src:'Huxley2'};
 }
@@ -433,109 +411,6 @@ function renderTrains(list, j, fallback, staleAt){
   $('trainNote').textContent = notes.join('  ');
 }
 
-/* ---------- motion: front camera frame differencing ---------- */
-// One camera session at a time. The camera is released whenever the page is hidden
-// (so another tab/app can use it) and re-opened when it's visible again. If opening
-// hangs (e.g. another Chrome tab still holds the camera) it gives up after 12 s and retries.
-let motionLevel = 0, motionThresh = 0, cameraFailed = false;
-let cam = { stream:null, timer:null, gen:0, starting:false };
-function stopCameraMotion(why){
-  cam.gen++;
-  if (cam.timer) { clearInterval(cam.timer); cam.timer = null; }
-  if (cam.stream) { cam.stream.getTracks().forEach(t => { try { t.stop(); } catch(e){} }); cam.stream = null; }
-  const v = $('hidden'); try { v.srcObject = null; } catch(e){}
-  cam.starting = false;
-  if (why) status.motion = why;
-}
-async function startCameraMotion(){
-  if (cam.stream || cam.starting) return;
-  if (document.visibilityState !== 'visible') { status.motion = 'camera paused (page hidden)'; return; }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status.motion = 'camera API unavailable (needs https or localhost)'; return; }
-  const gen = ++cam.gen; cam.starting = true;
-  status.motion = 'camera starting…';
-  const watchdog = setTimeout(() => {
-    if (gen !== cam.gen || cam.stream) return;
-    stopCameraMotion('camera did not start in 12 s — another tab or app may be using it; retrying');
-    cameraFailed = true; setTimeout(startCameraMotion, 8000);
-  }, 12000);
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:'user', width:{ideal:160}, height:{ideal:120}, frameRate:{ideal:10, max:15}}});
-  } catch(e) {
-    clearTimeout(watchdog);
-    if (gen !== cam.gen) return;
-    cam.starting = false; cameraFailed = true;
-    status.motion = 'camera denied/unavailable: ' + (e.name||e.message||e) + ' (tap to retry; retrying in 30 s)';
-    setTimeout(startCameraMotion, 30000);
-    return;
-  }
-  clearTimeout(watchdog);
-  if (gen !== cam.gen) { stream.getTracks().forEach(t => t.stop()); return; }   // superseded (page hidden meanwhile)
-  cam.stream = stream; cam.starting = false; cameraFailed = false;
-  const v = $('hidden'); v.srcObject = stream;
-  try { await v.play(); } catch(e) {}
-  const W = 64, H = 48, N = W*H;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const ctx = cv.getContext('2d', {willReadFrequently:true});
-  let prev = null, prevMean = 0, hits = 0;
-  status.motion = 'camera on';
-  stream.getVideoTracks()[0].addEventListener('ended', () => {
-    if (gen !== cam.gen) return;
-    stopCameraMotion('camera stopped (another app took it?) – retrying');
-    setTimeout(startCameraMotion, 5000);
-  });
-  cam.timer = setInterval(() => {
-    if (v.readyState < 2) return;
-    const s = Math.min(10, Math.max(1, C.MOTION_SENSITIVITY));
-    const pixDelta = 40 - s*2.5;          // 37.5 … 15 grey levels
-    const area = 0.05 / s;                // 5% … 0.5% of the image must change
-    motionThresh = area;
-    ctx.drawImage(v, 0, 0, W, H);
-    const d = ctx.getImageData(0, 0, W, H).data;
-    const g = new Float32Array(N); let sum = 0;
-    for (let i = 0, k = 0; i < N; i++, k += 4) { const y = d[k]*0.299 + d[k+1]*0.587 + d[k+2]*0.114; g[i] = y; sum += y; }
-    const mean = sum / N;
-    if (prev) {
-      const off = mean - prevMean;        // cancel global brightness change (auto-exposure, screen glow)
-      let changed = 0;
-      for (let i = 0; i < N; i++) if (Math.abs(g[i] - prev[i] - off) > pixDelta) changed++;
-      motionLevel = changed / N;
-      if (Date.now() > ignoreMotionUntil && motionLevel > area) { if (++hits >= 2) { onMotion('camera'); hits = 0; } }
-      else hits = 0;
-    }
-    prev = g; prevMean = mean;
-  }, Math.round(1000 / Math.max(1, C.MOTION_FPS)));
-}
-document.addEventListener('visibilitychange', () => {
-  if (C.MOCK || C.MOTION_SOURCE !== 'camera') return;
-  if (document.visibilityState === 'visible') startCameraMotion();
-  else stopCameraMotion('camera paused (page hidden)');
-});
-window.addEventListener('pagehide', () => stopCameraMotion());
-
-/* ---------- motion: IP Webcam app (it owns the camera) ---------- */
-let ipwLastTs = 0;
-function startIpwMotion(){
-  status.motion = 'ipwebcam: connecting';
-  const poll = async () => {
-    try {
-      const headers = {};
-      if (C.IPWEBCAM_USER) headers.Authorization = 'Basic ' + btoa(C.IPWEBCAM_USER + ':' + C.IPWEBCAM_PASS);
-      const r = await fetchT(C.IPWEBCAM_URL + '/sensors.json?sense=motion_active', {headers}, 3000);
-      const j = await r.json();
-      const data = (j.motion_active && j.motion_active.data) || [];
-      let maxTs = ipwLastTs, moved = false;
-      data.forEach(e => { const ts = +e[0], val = +(e[1] && e[1][0]); if (ts > ipwLastTs && val >= 1) moved = true; if (ts > maxTs) maxTs = ts; });
-      const first = ipwLastTs === 0; ipwLastTs = maxTs;
-      motionLevel = moved ? 1 : 0; motionThresh = 0.5;
-      if (moved && !first && Date.now() > ignoreMotionUntil) onMotion('ipwebcam');
-      status.motion = 'ipwebcam ok (' + data.length + ' readings)';
-    } catch(e) { status.motion = 'ipwebcam unreachable: ' + (e.message||e) + ' — is IP Webcam running with motion detection + sensors on?'; }
-    setTimeout(poll, 1000);
-  };
-  poll();
-}
-
 /* ---------- screen wake lock ---------- */
 let wakeLock = null;
 async function requestWake(){
@@ -550,14 +425,13 @@ async function requestWake(){
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { requestWake(); refreshTrains(true); } });
 setInterval(requestWake, 30000);
 
-/* ---------- touch: tap = wake + fullscreen; triple-tap = debug ---------- */
+/* ---------- touch: tap = show for TAP_WAKE_MIN + fullscreen; triple-tap = debug ---------- */
 let taps = [];
 document.addEventListener('pointerdown', () => {
-  onMotion('tap'); requestWake();
+  onTap(); requestWake();
   if (!document.fullscreenElement && document.documentElement.requestFullscreen && !matchMedia('(display-mode: fullscreen)').matches) {
     document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(()=>{});
   }
-  if (C.MOTION_SOURCE === 'camera' && cameraFailed) startCameraMotion();
   const t = Date.now(); taps = taps.filter(x => t - x < 700); taps.push(t);
   if (taps.length >= 3) { document.body.classList.toggle('debug'); taps = []; }
 });
@@ -568,17 +442,11 @@ setInterval(() => {
   const ah = C.ACTIVE_HOURS.map(r => r.join('–')).join(', ');
   $('dbgText').textContent =
     'state: ' + state + (FORCE ? ' (forced)' : '') + '   active hours: ' + ah + '\n' +
-    'motion: ' + C.MOTION_SOURCE + ' · ' + status.motion + '\n' +
-    'level ' + (motionLevel*100).toFixed(2) + '%  threshold ' + (motionThresh*100).toFixed(2) + '%  sens ' + C.MOTION_SENSITIVITY +
-    (lastMotion ? '   last: ' + hhmm(lastMotion) + ' (' + lastMotionSrc + ')' : '') + '\n' +
-    (motionUntil > Date.now() ? 'motion wake ends in ' + Math.round((motionUntil - Date.now())/1000) + 's\n' : '') +
-    'trains: ' + status.trains + (status.rdg ? '\n' + status.rdg : '') + '\n' +
+    (tapUntil > Date.now() ? 'tap wake ends in ' + Math.round((tapUntil - Date.now())/1000) + 's\n' : '') +
+    'trains: ' + status.trains + (status.proxy ? '\n' + status.proxy : '') + '\n' +
     'weather: ' + status.weather + '\n' +
     'wake lock: ' + status.wake + '   ' + innerWidth + '×' + innerHeight + (status.err ? '\nerror: ' + status.err : '');
-  const max = Math.max(motionThresh*3, 0.01);
-  document.querySelector('#bar span').style.width = Math.min(100, motionLevel/max*100) + '%';
-  document.querySelector('#bar em').style.left = Math.min(100, motionThresh/max*100) + '%';
-}, 250);
+}, 500);
 
 /* ---------- mock data (for testing / previews) ---------- */
 function mockTrains(){
@@ -593,10 +461,8 @@ function mockTrains(){
 function mockWeather(){
   const base = new Date(); base.setMinutes(0,0,0);
   const iso = x => x.getFullYear() + '-' + pad(x.getMonth()+1) + '-' + pad(x.getDate()) + 'T' + pad(x.getHours()) + ':00';
-  const hours = [...Array(24)].map((_,i) => iso(new Date(base.getTime() + i*3600000)));
   const day = x => iso(x).slice(0,10);
   return { current:{temperature_2m:8.4, apparent_temperature:5.1, weather_code:61, wind_speed_10m:12},
-    hourly:{time:hours, temperature_2m:hours.map((_,i)=>8+Math.sin(i/4)*2), precipitation_probability:hours.map((_,i)=>(i*13)%80), weather_code:hours.map((_,i)=>[3,61,2,80][i%4])},
     daily:{time:[0,1,2].map(i=>day(new Date(Date.now()+i*864e5))), weather_code:[61,3,1], temperature_2m_max:[10,9,7], temperature_2m_min:[5,4,2],
       precipitation_probability_max:[70,30,10], sunrise:[iso(base).slice(0,10)+'T07:58'], sunset:[iso(base).slice(0,10)+'T15:51']} };
 }
@@ -608,10 +474,6 @@ refreshWeather(); setInterval(refreshWeather, C.WEATHER_REFRESH_MIN*60000);
 refreshTrains(true);
 setInterval(() => { if (Date.now() - trainsLastTry >= C.TRAIN_REFRESH_SEC*1000 - 500) refreshTrains(false); }, 5000);
 requestWake();
-if (!C.MOCK) {
-  if (C.MOTION_SOURCE === 'camera') startCameraMotion();
-  else if (C.MOTION_SOURCE === 'ipwebcam') startIpwMotion();
-}
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
