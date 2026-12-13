@@ -53,7 +53,7 @@ window.CONFIG = {
      'ipwebcam' read motion from the IP Webcam app on this phone (use when IP Webcam owns the
                 front camera for remote viewing, so the two don't fight over it)
      'off'      no motion wake; tap the screen to wake */
-  MOTION_SOURCE: 'camera',
+  MOTION_SOURCE: 'off',          // camera disabled to save battery; set to 'camera' to turn motion wake back on
   MOTION_SENSITIVITY: 5,         // 1 = least sensitive … 10 = most sensitive (camera mode)
   MOTION_FPS: 4,
   IPWEBCAM_URL:  'http://127.0.0.1:8080',
