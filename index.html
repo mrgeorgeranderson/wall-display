@@ -95,7 +95,9 @@ window.CONFIG = {
     #wxToday,#wxRain{font-size:min(6.5vw,3.3vh)}
     #wxmeta{font-size:min(5vw,2.5vh)}
     .head{font-size:min(4.6vw,2.3vh)}
-    .l1{font-size:min(13vw,5.8vh)}
+    .l1{font-size:min(10vw,5.4vh)}
+    .cols{font-size:min(3.8vw,1.9vh)}
+    .wxi{width:min(17vw,8.5vh);height:min(17vw,8.5vh)}
     .l2{font-size:min(5.4vw,2.6vh)}
   }
   /* Landscape: left half clock + weather, right half trains */
@@ -108,7 +110,9 @@ window.CONFIG = {
     #wxToday,#wxRain{font-size:min(6.5vh,3.2vw)}
     #wxmeta{font-size:min(5vh,2.4vw)}
     .head{font-size:min(4.6vh,2.2vw)}
-    .l1{font-size:min(11vh,6.4vw)}
+    .l1{font-size:min(10vh,4.8vw)}
+    .cols{font-size:min(3.8vh,1.8vw)}
+    .wxi{width:min(17vh,8vw);height:min(17vh,8vw)}
     .l2{font-size:min(5vh,2.5vw)}
   }
 
@@ -116,6 +120,24 @@ window.CONFIG = {
   #date{color:var(--s);margin-top:1vmin}
   .row{display:flex;align-items:baseline;gap:.35em;flex-wrap:wrap}
   #temp{font-weight:300;line-height:1}
+  /* weather colours + icons */
+  :root{--rain:#4DA6FF;--snow:#F2F2F2;--sun:#FFD60A}
+  .row{align-items:center}
+  .wxi{flex:none;display:block;overflow:visible}
+  .wxi *{fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+  #weather.k-rain #cond,#weather.k-rain .wxi{color:var(--rain)}
+  #weather.k-snow #cond,#weather.k-snow .wxi{color:var(--snow)}
+  #weather.k-sun #cond,#weather.k-sun .wxi,#weather.k-moon .wxi{color:var(--sun)}
+  #wxRain.wet{color:var(--rain)}
+  @keyframes drop{0%{transform:translateY(-3px);opacity:0}30%{opacity:1}100%{transform:translateY(6px);opacity:0}}
+  @keyframes flake{0%{transform:translateY(-3px) rotate(0);opacity:0}30%{opacity:1}100%{transform:translateY(6px) rotate(90deg);opacity:0}}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .wxi .d{animation:drop 1.1s linear infinite}
+  .wxi .d2{animation-delay:.37s}.wxi .d3{animation-delay:.74s}
+  .wxi .f{animation:flake 2.6s linear infinite;transform-box:fill-box;transform-origin:center}
+  .wxi .f2{animation-delay:.87s}.wxi .f3{animation-delay:1.74s}
+  .wxi .rays{animation:spin 24s linear infinite;transform-origin:12px 12px}
+  body.black .wxi *{animation-play-state:paused}
   #cond{line-height:1.1}
   #wxToday{margin-top:1vmin}
   #wxmeta{color:var(--s);margin-top:.6vmin}
@@ -125,9 +147,14 @@ window.CONFIG = {
   #trainList{flex:1;display:flex;flex-direction:column;min-height:0}
   .train{flex:1;display:flex;flex-direction:column;justify-content:center;min-height:0;border-top:1px solid #1a0e00}
   .train:first-child{border-top:0}
-  .l1{display:flex;justify-content:space-between;align-items:baseline;line-height:1.05}
+  .l1,.cols{display:grid;grid-template-columns:auto 1fr auto;column-gap:.5em;align-items:baseline;line-height:1.05}
+  .l1>*,.cols>*{white-space:nowrap}
+  .l1>:nth-child(2),.cols>:nth-child(2){text-align:center}
+  .l1>:nth-child(3),.cols>:nth-child(3){text-align:right}
+  .cols{color:var(--t);margin-bottom:.3em;letter-spacing:.03em}
   .l1 .t{font-weight:400}
   .l1 .due{color:var(--p)}
+  .l1 .arr{color:var(--s)}
   .l2{display:flex;gap:.9em;color:var(--s);margin-top:.15em;white-space:nowrap;overflow:hidden}
   .l2 .st{overflow:hidden;text-overflow:ellipsis}
   .l2 .dest{color:var(--t)}
@@ -135,6 +162,8 @@ window.CONFIG = {
   .train.cx .t{text-decoration:line-through;color:var(--s)}
   /* not via Lewisham: green */
   .train.alt .l1 .t,.train.alt .l1 .due{color:var(--g)}
+  .train.alt .l1 .arr{color:var(--g2)}
+  .train.cx .l1 .arr{visibility:hidden}
   .train.alt .l2{color:var(--g2)}
   .train.alt.late .st,.train.alt.cx .st{color:var(--g)}
   .train.alt.cx .t{color:var(--g2)}
@@ -156,7 +185,7 @@ window.CONFIG = {
       <div id="date">&nbsp;</div>
     </section>
     <section id="weather">
-      <div class="row"><span id="temp">–</span><span id="cond">Weather: no data</span></div>
+      <div class="row"><span id="wxIcon"></span><span id="temp">–</span><span id="cond">Weather: no data</span></div>
       <div id="wxToday">&nbsp;</div>
       <div id="wxRain">&nbsp;</div>
       <div id="wxmeta">&nbsp;</div>
@@ -165,6 +194,7 @@ window.CONFIG = {
   </div>
   <section id="trains">
     <div class="head" id="trainHead">&nbsp;</div>
+    <div class="cols"><span>Departs</span><span>In</span><span>Arrives</span></div>
     <div id="trainList"><div class="nodata">Loading trains…</div></div>
     <div id="trainNote"></div>
   </section>
@@ -284,7 +314,7 @@ async function refreshWeather(){
     if (C.MOCK) j = mockWeather();
     else {
       const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + C.LAT + '&longitude=' + C.LON +
-        '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation' +
+        '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation,is_day' +
         '&hourly=precipitation_probability,precipitation' +
         '&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset' +
         '&timezone=Europe%2FLondon&forecast_days=1&wind_speed_unit=mph';
@@ -323,15 +353,35 @@ function rainRestOfDay(hr){
   return s;
 }
 function hhmmDate(d){ return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()); }
+// Kind of weather → colour + icon (rain blue, snow white, sun yellow; others stay orange)
+function wxKind(code, isDay){
+  if ([71,73,75,77,85,86].indexOf(code) >= 0) return 'snow';
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) return 'rain';
+  if (code === 0 || code === 1) return isDay === 0 ? 'moon' : 'sun';
+  return 'cloud';
+}
+const CLOUD = '<path d="M7 17h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.6 3.75 3.75 0 0 0 7 17z"/>';
+const ICONS = {
+  sun:  '<circle cx="12" cy="12" r="4.2"/><g class="rays"><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/></g>',
+  moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+  cloud: CLOUD,
+  rain: '<path d="M7 14h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 6.6 3.75 3.75 0 0 0 7 14z"/><path class="d" d="M8 17.5v2.5"/><path class="d d2" d="M12 17.5v2.5"/><path class="d d3" d="M16 17.5v2.5"/>',
+  snow: '<path d="M7 13h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 5.6 3.75 3.75 0 0 0 7 13z"/><path class="f" d="M7 17.2l2 1.6M9 17.2l-2 1.6"/><path class="f f2" d="M11 18.2l2 1.6M13 18.2l-2 1.6"/><path class="f f3" d="M15 17.2l2 1.6M17 17.2l-2 1.6"/>'
+};
 function renderWeather(j){
   const c = j.current || {}, dd = j.daily || {};
-  const r = v => v == null ? '–' : Math.round(v);
+  const r = v => v == null ? '–' : String(Math.round(v)).replace('-', '−');
   $('temp').textContent = r(c.temperature_2m) + '°';
   $('cond').textContent = wmo(c.weather_code);
+  const kind = wxKind(c.weather_code, c.is_day);
+  $('weather').className = 'k-' + kind;
+  $('wxIcon').innerHTML = '<svg class="wxi" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[kind] + '</svg>';
   const today = [];
   if (dd.temperature_2m_max) today.push('High ' + r(dd.temperature_2m_max[0]) + '°', 'Low ' + r(dd.temperature_2m_min[0]) + '°');
   $('wxToday').textContent = today.join('  ·  ');
-  $('wxRain').textContent = rainRestOfDay(j.hourly);
+  const rainTxt = rainRestOfDay(j.hourly);
+  $('wxRain').textContent = rainTxt;
+  $('wxRain').classList.toggle('wet', /^Rain/.test(rainTxt));
   const bits = [];
   if (c.apparent_temperature != null) bits.push('Feels ' + r(c.apparent_temperature) + '°');
   if (c.wind_speed_10m != null) bits.push('Wind ' + r(c.wind_speed_10m) + ' mph');
@@ -418,6 +468,18 @@ function minsUntil(t){
   if (diff < -360) diff += 1440;                            // after midnight
   return diff;
 }
+// Arrival at TO_CRS: the proxy adds arrSt/arrEt; otherwise look in the calling points.
+function arrivalOf(s){
+  let st = s.arrSt, et = s.arrEt;
+  if (!st) {
+    (s.subsequentCallingPoints || []).forEach(l => (l.callingPoint || l.callingPoints || []).forEach(p => {
+      if (!st && p.crs === C.TO_CRS) { st = p.st; et = p.et; }
+    }));
+  }
+  if (!st) return '';
+  et = String(et || '').trim();
+  return /^\d{1,2}:\d{2}$/.test(et) ? et : st;
+}
 function renderTrains(list, j, fallback, staleAt){
   $('trainHead').textContent = C.FROM_NAME + '  →  ' + (fallback ? 'London' : C.TO_NAME);
   const rows = list.map(s => {
@@ -434,7 +496,8 @@ function renderTrains(list, j, fallback, staleAt){
     // green when the train doesn't go via HIGHLIGHT_NOT_VIA (only for direct trains to TO_NAME)
     const via = C.HIGHLIGHT_NOT_VIA && C.HIGHLIGHT_NOT_VIA.toLowerCase();
     if (via && !fallback && !(s.destination||[]).some(d => String(d.via||'').toLowerCase().indexOf(via) >= 0)) cls += ' alt';
-    return '<div class="train ' + cls + '"><div class="l1"><span class="t">' + esc(std) + '</span><span class="due">' + esc(due) + '</span></div>' +
+    const arr = fallback ? '' : arrivalOf(s);
+    return '<div class="train ' + cls + '"><div class="l1"><span class="t">' + esc(std) + '</span><span class="due">' + esc(due) + '</span><span class="arr">' + esc(arr || '–') + '</span></div>' +
       '<div class="l2"><span class="pl">Plat ' + esc(s.platform || '–') + '</span><span class="st">' + esc(st) + '</span>' +
       (fallback ? '<span class="dest">to ' + esc(destName) + '</span>' : '') + '</div></div>';
   });
@@ -490,12 +553,13 @@ setInterval(() => {
 /* ---------- mock data (for testing / previews) ---------- */
 function mockTrains(){
   const d = new Date(), t = m => { const x = new Date(d.getTime() + m*60000); return hhmm(x); };
+  const chx = via => [{locationName:'London Charing Cross', crs:'CHX', via: via ? 'via Lewisham' : null}];
   return { nrccMessages: null, trainServices: [
-    {std:t(4),  etd:'On time', platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}]},
-    {std:t(12), etd:t(15),     platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}], delayReason:'This train has been delayed by a signalling problem.'},
-    {std:t(19), etd:'On time', platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}]},
-    {std:t(27), etd:'Cancelled', isCancelled:true, platform:null, destination:[{locationName:'London Charing Cross',crs:'CHX'}]},
-    {std:t(34), etd:'On time', platform:'1', destination:[{locationName:'London Charing Cross',crs:'CHX'}]} ]};
+    {std:t(4),  etd:'On time', platform:'1', destination:chx(true),  arrSt:t(25), arrEt:'On time'},
+    {std:t(12), etd:t(15),     platform:'1', destination:chx(false), arrSt:t(30), arrEt:t(33), delayReason:'This train has been delayed by a signalling problem.'},
+    {std:t(19), etd:'On time', platform:'1', destination:chx(true),  arrSt:t(40), arrEt:'On time'},
+    {std:t(27), etd:'Cancelled', isCancelled:true, platform:null, destination:chx(false), arrSt:t(46), arrEt:'Cancelled'},
+    {std:t(34), etd:'On time', platform:'1', destination:chx(true),  arrSt:t(55), arrEt:'On time'} ]};
 }
 function mockWeather(){
   const base = new Date(); base.setMinutes(0,0,0);
