@@ -41,7 +41,7 @@ window.CONFIG = {
   WEATHER_REFRESH_MIN: 15,
 
   /* ---- Active hours: content shows. 'HH:MM' 24h, may cross midnight ---- */
-  ACTIVE_HOURS: [['06:30','09:00'], ['17:00','23:00']],
+  ACTIVE_HOURS: [['06:30','09:30'], ['17:00','23:00']],
   TAP_WAKE_MIN: 2,               // outside active hours: tap the screen to show it for this long
 
   /* ---- Burn-in protection / brightness ---- */
@@ -53,13 +53,18 @@ window.CONFIG = {
   COLOR_SECONDARY: '#E07B00',
   COLOR_TERTIARY:  '#A35A00',
 
+  /* ---- Highlight trains that do NOT go via this station (shown in green) ---- */
+  HIGHLIGHT_NOT_VIA: 'Lewisham',  // '' turns the highlight off
+  COLOR_GREEN:      '#4CD964',
+  COLOR_GREEN_DIM:  '#34A84A',
+
   /* ---- Testing ---- */
   MOCK: false                    // true (or ?mock=1) = sample data, no network
 };
 </script>
 
 <style>
-  :root{ --p:#FF8C00; --s:#E07B00; --t:#A35A00; --dim:1; --fx:0px; --fy:0px; }
+  :root{ --p:#FF8C00; --s:#E07B00; --t:#A35A00; --g:#4CD964; --g2:#34A84A; --dim:1; --fx:0px; --fy:0px; }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%;background:#000;color:var(--p);overflow:hidden}
   body{
@@ -128,6 +133,11 @@ window.CONFIG = {
   .l2 .dest{color:var(--t)}
   .train.late .st,.train.cx .st{color:var(--p);font-weight:500}
   .train.cx .t{text-decoration:line-through;color:var(--s)}
+  /* not via Lewisham: green */
+  .train.alt .l1 .t,.train.alt .l1 .due{color:var(--g)}
+  .train.alt .l2{color:var(--g2)}
+  .train.alt.late .st,.train.alt.cx .st{color:var(--g)}
+  .train.alt.cx .t{color:var(--g2)}
   .nodata{color:var(--s);font-size:min(7vw,4vh)}
   #trainNote{font-size:max(12px,2.6vmin);color:var(--t);margin-top:.8vmin;line-height:1.3;
     display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -198,6 +208,8 @@ if (Q.get('debug') === '1') document.body.classList.add('debug');
 document.documentElement.style.setProperty('--p', C.COLOR_PRIMARY);
 document.documentElement.style.setProperty('--s', C.COLOR_SECONDARY);
 document.documentElement.style.setProperty('--t', C.COLOR_TERTIARY);
+document.documentElement.style.setProperty('--g', C.COLOR_GREEN);
+document.documentElement.style.setProperty('--g2', C.COLOR_GREEN_DIM);
 
 /* ---------- helpers ---------- */
 const $ = id => document.getElementById(id);
@@ -419,6 +431,9 @@ function renderTrains(list, j, fallback, staleAt){
     const mins = minsUntil(dep);
     const due = cx ? '' : mins == null ? '' : mins <= 0 ? 'Due' : mins + ' min';
     const destName = (s.destination||[]).map(d => String(d.locationName || d.crs || '').replace(/^London /,'')).join(' & ');
+    // green when the train doesn't go via HIGHLIGHT_NOT_VIA (only for direct trains to TO_NAME)
+    const via = C.HIGHLIGHT_NOT_VIA && C.HIGHLIGHT_NOT_VIA.toLowerCase();
+    if (via && !fallback && !(s.destination||[]).some(d => String(d.via||'').toLowerCase().indexOf(via) >= 0)) cls += ' alt';
     return '<div class="train ' + cls + '"><div class="l1"><span class="t">' + esc(std) + '</span><span class="due">' + esc(due) + '</span></div>' +
       '<div class="l2"><span class="pl">Plat ' + esc(s.platform || '–') + '</span><span class="st">' + esc(st) + '</span>' +
       (fallback ? '<span class="dest">to ' + esc(destName) + '</span>' : '') + '</div></div>';
