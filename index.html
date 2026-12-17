@@ -41,8 +41,17 @@ window.CONFIG = {
   WEATHER_REFRESH_MIN: 15,
 
   /* ---- Active hours: content shows. 'HH:MM' 24h, may cross midnight ---- */
-  ACTIVE_HOURS: [['06:30','09:30']],
+  ACTIVE_HOURS: [['06:30','09:30']],          // morning: clock, weather, trains
+  CALENDAR_HOURS: [['17:30','20:00']],        // evening: clock + next 3 days from Google Calendar
   TAP_WAKE_MIN: 2,               // outside active hours: tap the screen to show it for this long
+
+  /* ---- Calendar (evening view), via the same Google proxy ----
+     CAL_TOKEN must match the CAL_TOKEN Script Property. Don't type it here (this file is
+     public on GitHub): open the page once on the phone with #CAL_TOKEN=… instead. */
+  CAL_TOKEN: '',
+  CAL_DAYS: 3,
+  CAL_REFRESH_MIN: 10,
+  CAL_MAX_EVENTS: 5,             // per day; extra ones show as "+2 more"
 
   /* ---- Burn-in protection / brightness ---- */
   SHIFT_PX: 8,                   // max drift of the whole layout, moved every minute
@@ -138,6 +147,36 @@ window.CONFIG = {
   .wxi .f2{animation-delay:.87s}.wxi .f3{animation-delay:1.74s}
   .wxi .rays{animation:spin 24s linear infinite;transform-origin:12px 12px}
   body.black .wxi *{animation-play-state:paused}
+
+  /* ----- evening calendar view ----- */
+  #cal{display:none;min-height:0}
+  body.view-cal #weather,body.view-cal #trains{display:none}
+  body.view-cal #stage{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  body.view-cal #cal{display:flex;flex-direction:column}
+  body.view-cal #top{flex-direction:row;align-items:baseline;justify-content:space-between;gap:4vmin}
+  #calCols{flex:1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 4vmin;min-height:0}
+  .day{min-width:0;display:flex;flex-direction:column;overflow:hidden}
+  .dh{color:var(--p);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dw{display:flex;align-items:center;gap:.35em;color:var(--s);margin:.2em 0 .5em;padding-bottom:.5em;border-bottom:1px solid #2a1600;white-space:nowrap}
+  .dw .wxi{width:1.5em;height:1.5em}
+  .dw.k-rain .wxi{color:var(--rain)} .dw.k-snow .wxi{color:var(--snow)} .dw.k-sun .wxi{color:var(--sun)}
+  .ev{display:grid;grid-template-columns:auto 1fr;column-gap:.45em;align-items:start;margin-bottom:.75em}
+  .ev .ei{width:1.3em;height:1.3em;grid-row:span 2;margin-top:.1em;color:var(--p)}
+  .ev .ei *{fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  .ev .et{color:var(--s);font-size:.8em;line-height:1.2}
+  .ev .tt{color:var(--p);line-height:1.2;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+  .day .none,.day .more{color:var(--t)}
+  #calNote{color:var(--t);font-size:max(12px,2.6vmin);margin-top:.8vmin}
+  @media (orientation:portrait){
+    body.view-cal #clock{font-size:min(20vw,10vh)}
+    body.view-cal #date{font-size:min(5.5vw,2.8vh)}
+    .day{font-size:min(4.3vw,2.2vh)} .dh{font-size:1.15em}
+  }
+  @media (orientation:landscape){
+    body.view-cal #clock{font-size:min(20vh,10vw)}
+    body.view-cal #date{font-size:min(6vh,3vw)}
+    .day{font-size:min(4.6vh,2.2vw)} .dh{font-size:1.15em}
+  }
   #cond{line-height:1.1}
   #wxToday{margin-top:1vmin}
   #wxmeta{color:var(--s);margin-top:.6vmin}
@@ -192,6 +231,10 @@ window.CONFIG = {
       <div id="wxNote"></div>
     </section>
   </div>
+  <section id="cal">
+    <div id="calCols"></div>
+    <div id="calNote"></div>
+  </section>
   <section id="trains">
     <div class="head" id="trainHead">&nbsp;</div>
     <div class="cols"><span>Departs</span><span>In</span><span>Arrives</span></div>
@@ -259,8 +302,19 @@ window.addEventListener('error', e => { status.err = (e.message||'error') + ''; 
 window.addEventListener('unhandledrejection', e => { status.err = 'promise: ' + ((e.reason && e.reason.message) || e.reason); });
 
 /* ---------- display state (schedule + tap) ---------- */
-let tapUntil = 0, state = '';
-function isActiveNow(d){ const m = nowMin(d); return C.ACTIVE_HOURS.some(r => inRange(m, r[0], r[1])); }
+let tapUntil = 0, state = '', prevState = '';
+const inAny = (hours, m) => (hours || []).some(r => inRange(m, r[0], r[1]));
+function isActiveNow(d){ const m = nowMin(d); return inAny(C.ACTIVE_HOURS, m) || (calEnabled() && inAny(C.CALENDAR_HOURS, m)); }
+const calEnabled = () => !!(C.CAL_TOKEN && C.TRAINS_PROXY_URL) || C.MOCK;
+// Which view: calendar during CALENDAR_HOURS; when woken by a tap, calendar from 12:00, trains before.
+function viewFor(d){
+  if (!calEnabled()) return 'trains';
+  const m = nowMin(d);
+  if (inAny(C.CALENDAR_HOURS, m)) return 'cal';
+  if (inAny(C.ACTIVE_HOURS, m)) return 'trains';
+  return d.getHours() >= 12 ? 'cal' : 'trains';
+}
+let view = '';
 function onTap(){
   tapUntil = Date.now() + C.TAP_WAKE_MIN*60000;
   if (state === 'black') tickState();
@@ -268,15 +322,24 @@ function onTap(){
 function tickState(){
   const d = new Date();
   let s = isActiveNow(d) ? 'schedule' : (Date.now() < tapUntil ? 'tap' : 'black');
-  if (FORCE === 'on') s = 'schedule'; else if (FORCE === 'black') s = 'black';
+  if (FORCE === 'on' || FORCE === 'cal') s = 'schedule'; else if (FORCE === 'black') s = 'black';
   const night = inRange(nowMin(d), C.NIGHT_FROM, C.NIGHT_TO);
   document.documentElement.style.setProperty('--dim', night ? C.NIGHT_BRIGHTNESS : C.BRIGHTNESS);
   if (s !== state) {
     const wasBlack = state === 'black';
     state = s;
     document.body.classList.toggle('black', s === 'black');
-    if (wasBlack && s !== 'black') { refreshTrains(true); if (Date.now() - wxOkAt > C.WEATHER_REFRESH_MIN*60000) refreshWeather(); }
+    if (wasBlack && s !== 'black') { if (Date.now() - wxOkAt > C.WEATHER_REFRESH_MIN*60000) refreshWeather(); }
   }
+  const v = FORCE === 'cal' ? 'cal' : viewFor(d);
+  if (s !== 'black' && v !== view) {
+    view = v;
+    document.body.classList.toggle('view-cal', v === 'cal');
+    if (v === 'cal') refreshCalendar(true); else refreshTrains(true);
+  } else if (s !== 'black' && prevState === 'black') {
+    if (view === 'cal') refreshCalendar(true); else refreshTrains(true);
+  }
+  prevState = s;
 }
 setInterval(tickState, 1000);
 
@@ -316,8 +379,8 @@ async function refreshWeather(){
       const u = 'https://api.open-meteo.com/v1/forecast?latitude=' + C.LAT + '&longitude=' + C.LON +
         '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,precipitation,is_day' +
         '&hourly=precipitation_probability,precipitation' +
-        '&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset' +
-        '&timezone=Europe%2FLondon&forecast_days=1&wind_speed_unit=mph';
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
+        '&timezone=Europe%2FLondon&forecast_days=3&wind_speed_unit=mph';
       j = await (await fetchT(u, {}, 12000)).json();
     }
     renderWeather(j);
@@ -368,6 +431,7 @@ const ICONS = {
   rain: '<path d="M7 14h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 6.6 3.75 3.75 0 0 0 7 14z"/><path class="d" d="M8 17.5v2.5"/><path class="d d2" d="M12 17.5v2.5"/><path class="d d3" d="M16 17.5v2.5"/>',
   snow: '<path d="M7 13h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 5.6 3.75 3.75 0 0 0 7 13z"/><path class="f" d="M7 17.2l2 1.6M9 17.2l-2 1.6"/><path class="f f2" d="M11 18.2l2 1.6M13 18.2l-2 1.6"/><path class="f f3" d="M15 17.2l2 1.6M17 17.2l-2 1.6"/>'
 };
+let lastDaily = null;
 function renderWeather(j){
   const c = j.current || {}, dd = j.daily || {};
   const r = v => v == null ? '–' : String(Math.round(v)).replace('-', '−');
@@ -382,6 +446,8 @@ function renderWeather(j){
   const rainTxt = rainRestOfDay(j.hourly);
   $('wxRain').textContent = rainTxt;
   $('wxRain').classList.toggle('wet', /^Rain/.test(rainTxt));
+  lastDaily = dd;
+  if (view === 'cal' && lastCal) renderCalendar(lastCal);
   const bits = [];
   if (c.apparent_temperature != null) bits.push('Feels ' + r(c.apparent_temperature) + '°');
   if (c.wind_speed_10m != null) bits.push('Wind ' + r(c.wind_speed_10m) + ' mph');
@@ -430,7 +496,7 @@ function upcoming(list){ return list.filter(s => { const m = minsUntil(depOf(s))
 
 async function refreshTrains(force){
   if (trainsBusy) return;
-  if (!force && state === 'black') return;                 // don't poll while the screen is black
+  if (!force && (state === 'black' || view === 'cal')) return;   // don't poll while black or showing the calendar
   trainsBusy = true; trainsLastTry = Date.now();
   const rows = C.NUM_TRAINS + 4;                            // spare rows so the cache outlasts a few departures
   try {
@@ -513,6 +579,90 @@ function renderTrains(list, j, fallback, staleAt){
   $('trainNote').textContent = notes.join('  ');
 }
 
+/* ---------- calendar (evening view) ---------- */
+let lastCal = null, calOkAt = 0, calBusy = false;
+async function refreshCalendar(force){
+  if (calBusy || !calEnabled()) return;
+  if (!force && (state === 'black' || view !== 'cal')) return;
+  if (!force && Date.now() - calOkAt < C.CAL_REFRESH_MIN*60000) return;
+  calBusy = true;
+  try {
+    let j;
+    if (C.MOCK) j = mockCalendar();
+    else {
+      const u = C.TRAINS_PROXY_URL + (C.TRAINS_PROXY_URL.indexOf('?') < 0 ? '?' : '&') +
+        'type=calendar&days=' + C.CAL_DAYS + '&token=' + encodeURIComponent(C.CAL_TOKEN);
+      j = await (await fetchT(u, {}, 20000)).json();
+      if (j.error) throw new Error(j.error);
+    }
+    lastCal = j; calOkAt = Date.now(); status.cal = 'ok ' + hhmm(new Date()) + ' (' + (j.events||[]).length + ' events)';
+    renderCalendar(j);
+  } catch(e) {
+    status.cal = 'FAIL ' + hhmm(new Date()) + ' ' + (e.message||e);
+    if (lastCal) renderCalendar(lastCal, true);
+    else { $('calCols').innerHTML = ''; $('calNote').textContent = 'Calendar: no data · retrying'; }
+  } finally { calBusy = false; }
+}
+setInterval(() => refreshCalendar(false), 60000);
+
+const dayKey = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate());
+// Simple bold icons picked from words in the event title (first match wins)
+const EV_ICONS = [
+  [/birthday|b'?day|party|anniversary|celebrat/i, '<path d="M4 21h16M5 21v-7h14v7M5 17c2 1.5 3.5 1.5 5 0s3.5-1.5 5 0 3 1.5 4 0M12 14v-3"/><path d="M12 8.5c-1-1-1-2.2 0-3.5 1 1.3 1 2.5 0 3.5z"/>'],
+  [/dinner|lunch|breakfast|brunch|restaurant|meal|supper|bbq|takeaway|curry|pizza/i, '<path d="M7 3v8M5 3v5a2 2 0 0 0 4 0V3M7 11v10M16 21V3c-2 1.5-3 4-3 7h3"/>'],
+  [/drink|pub|\bbar\b|beer|wine|cocktail|coffee/i, '<path d="M6 3h12l-6 8zM12 11v8M8 21h8"/>'],
+  [/gym|\brun\b|running|parkrun|football|yoga|swim|tennis|cycl|workout|pilates|padel|golf|match|training/i, '<path d="M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12"/>'],
+  [/doctor|dentist|\bgp\b|hospital|clinic|physio|\bvet\b|optician|appointment|appt|nurse|jab|vaccin/i, '<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/>'],
+  [/flight|airport|holiday|trip|travel|ferry|hotel|eurostar|\bfly\b|train to/i, '<path d="M3 12l18-8-6 17-3.5-6.5zM11.5 14.5L21 4"/>'],
+  [/cinema|film|movie|theatre|theater|\bshow\b|concert|\bgig\b|museum|exhibition|tickets?/i, '<path d="M3 6h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4z"/><path d="M14 6v12"/>'],
+  [/school|nursery|class|lesson|pick ?up|drop ?off|homework|parents/i, '<path d="M4 5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2zM4 19V5"/>'],
+  [/hair|barber|salon|nails/i, '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.5L20 18M8.5 16.5L20 6"/>'],
+  [/\bbins?\b|recycling|rubbish/i, '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/>'],
+  [/work|meeting|\bcall\b|zoom|interview|office|stand-?up|conference/i, '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5h6v2M3 13h18"/>'],
+  [/visit|guests|cleaner|plumber|electrician|delivery|\bhome\b|house/i, '<path d="M3 11l9-8 9 8M5 10v10h14V10"/>']
+];
+const EV_DEFAULT = '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>';
+function evIcon(title){ for (const [re, svg] of EV_ICONS) if (re.test(title)) return svg; return EV_DEFAULT; }
+
+function renderCalendar(j, stale){
+  const now = new Date(), cols = [];
+  const events = j.events || [];
+  for (let i = 0; i < C.CAL_DAYS; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+    const key = dayKey(d), next = dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1));
+    const name = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : d.toLocaleDateString('en-GB', {weekday:'short', day:'numeric'});
+    // events on this day: all-day spanning it, or timed events overlapping it
+    let list = events.filter(e => e.allDay ? (e.start <= key && e.end > key)
+                                           : (e.start.slice(0,10) <= key && (e.end > key + 'T00:00' && e.start < next + 'T00:00')));
+    if (i === 0) list = list.filter(e => e.allDay || e.end > dayKey(now) + 'T' + hhmm(now));   // hide today's finished events
+    list.sort((a, b) => (b.allDay - a.allDay) || (a.start < b.start ? -1 : 1));
+    // weather for the day
+    let wx = '';
+    const dd = lastDaily;
+    if (dd && dd.time) {
+      const k = dd.time.indexOf(key);
+      if (k >= 0) {
+        const kind = wxKind(dd.weather_code[k], 1);
+        wx = '<div class="dw k-' + kind + '"><svg class="wxi" viewBox="0 0 24 24" aria-hidden="true">' + ICONS[kind] + '</svg>' +
+             '<span>' + String(Math.round(dd.temperature_2m_max[k])).replace('-', '−') + '° / ' + String(Math.round(dd.temperature_2m_min[k])).replace('-', '−') + '°</span></div>';
+      }
+    }
+    if (!wx) wx = '<div class="dw">&nbsp;</div>';
+    const shown = list.slice(0, C.CAL_MAX_EVENTS);
+    const items = shown.map(e => {
+      const sameDay = e.start.slice(0,10) === key;
+      const time = e.allDay ? 'All day' : sameDay ? e.start.slice(11,16) + (e.end.slice(0,10) === key ? '–' + e.end.slice(11,16) : '') : 'continues';
+      return '<div class="ev"><svg class="ei" viewBox="0 0 24 24" aria-hidden="true">' + evIcon(e.title) + '</svg>' +
+             '<span class="et">' + esc(time) + '</span><span class="tt">' + esc(e.title) + '</span></div>';
+    });
+    if (!list.length) items.push('<div class="none">Nothing planned</div>');
+    if (list.length > shown.length) items.push('<div class="more">+' + (list.length - shown.length) + ' more</div>');
+    cols.push('<div class="day"><div class="dh">' + esc(name) + '</div>' + wx + items.join('') + '</div>');
+  }
+  $('calCols').innerHTML = cols.join('');
+  $('calNote').textContent = stale ? 'Calendar not updating · last update ' + hhmm(new Date(calOkAt)) : '';
+}
+
 /* ---------- screen wake lock ---------- */
 let wakeLock = null;
 async function requestWake(){
@@ -545,7 +695,9 @@ setInterval(() => {
   $('dbgText').textContent =
     'state: ' + state + (FORCE ? ' (forced)' : '') + '   active hours: ' + ah + '\n' +
     (tapUntil > Date.now() ? 'tap wake ends in ' + Math.round((tapUntil - Date.now())/1000) + 's\n' : '') +
+    'view: ' + view + '   calendar hours: ' + (C.CALENDAR_HOURS||[]).map(r => r.join('–')).join(', ') + (calEnabled() ? '' : ' (no CAL_TOKEN)') + '\n' +
     'trains: ' + status.trains + (status.proxy ? '\n' + status.proxy : '') + '\n' +
+    'calendar: ' + (status.cal || 'not yet') + '\n' +
     'weather: ' + status.weather + '\n' +
     'wake lock: ' + status.wake + '   ' + innerWidth + '×' + innerHeight + (status.err ? '\nerror: ' + status.err : '');
 }, 500);
@@ -561,6 +713,17 @@ function mockTrains(){
     {std:t(27), etd:'Cancelled', isCancelled:true, platform:null, destination:chx(false), arrSt:t(46), arrEt:'Cancelled'},
     {std:t(34), etd:'On time', platform:'1', destination:chx(true),  arrSt:t(55), arrEt:'On time'} ]};
 }
+function mockCalendar(){
+  const d = new Date(), k = i => dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + i));
+  return { events: [
+    {title:'Bins out — recycling', allDay:true, start:k(0), end:k(1)},
+    {title:'Dinner with Sam at Bistro', allDay:false, start:k(0)+'T23:30', end:k(0)+'T23:59'},
+    {title:'Gym', allDay:false, start:k(1)+'T07:00', end:k(1)+'T08:00'},
+    {title:'Dentist', allDay:false, start:k(1)+'T14:15', end:k(1)+'T15:00'},
+    {title:'Team meeting', allDay:false, start:k(1)+'T10:00', end:k(1)+'T11:00'},
+    {title:"Mum's birthday", allDay:true, start:k(2), end:k(3)},
+    {title:'Cinema – new release', allDay:false, start:k(2)+'T19:30', end:k(2)+'T22:00'} ]};
+}
 function mockWeather(){
   const base = new Date(); base.setMinutes(0,0,0);
   const iso = x => x.getFullYear() + '-' + pad(x.getMonth()+1) + '-' + pad(x.getDate()) + 'T' + pad(x.getHours()) + ':00';
@@ -568,7 +731,7 @@ function mockWeather(){
   const hrs = [...Array(24)].map((_,i) => { const x = new Date(base); x.setHours(i); return iso(x); });
   return { current:{temperature_2m:8.4, apparent_temperature:5.1, weather_code:61, wind_speed_10m:12},
     hourly:{time:hrs, precipitation_probability:hrs.map((_,i)=> i < 12 ? 100 : i >= 17 ? 60 : 10), precipitation:hrs.map((_,i)=> i >= 17 ? 0.4 : 0)},
-    daily:{time:[0,1,2].map(i=>day(new Date(Date.now()+i*864e5))), weather_code:[61,3,1], temperature_2m_max:[10,9,7], temperature_2m_min:[5,4,2],
+    daily:{time:[0,1,2].map(i=>day(new Date(Date.now()+i*864e5))), weather_code:[61,73,0], temperature_2m_max:[10,9,7], temperature_2m_min:[5,4,2],
       precipitation_probability_max:[70,30,10], sunrise:[iso(base).slice(0,10)+'T07:58'], sunset:[iso(base).slice(0,10)+'T15:51']} };
 }
 
